@@ -197,14 +197,6 @@ impl Outgoing {
     }
 }
 
-pub fn total_effective_outgoings(outgoings: &[Outgoing], as_of: chrono::NaiveDate) -> f32 {
-    outgoings
-        .iter()
-        .filter(|o| !o.paused.unwrap_or(false) && !o.archived.unwrap_or(false) && !o.hidden_from_total.unwrap_or(false) && o.is_due_in_month(as_of))
-        .map(|o| o.cost)
-        .sum()
-}
-
 pub fn total_effective_outgoings_in_cycle(
     outgoings: &[Outgoing],
     as_of: chrono::NaiveDate,
@@ -602,12 +594,12 @@ mod tests {
 
         let list = vec![monthly, yearly_due_june, yearly_due_dec, paused_monthly];
 
-        // In June 2026: monthly (50) + yearly_due_june (50) = 100
-        let june_total = total_effective_outgoings(&list, NaiveDate::from_ymd_opt(2026, 6, 15).unwrap());
+        // In June 2026 (nominal payday 1): monthly (50) + yearly_due_june (50) = 100
+        let june_total = total_effective_outgoings_in_cycle(&list, NaiveDate::from_ymd_opt(2026, 6, 15).unwrap(), 1);
         assert_eq!(june_total, 100.0);
 
-        // In July 2026: only monthly (50) = 50
-        let july_total = total_effective_outgoings(&list, NaiveDate::from_ymd_opt(2026, 7, 15).unwrap());
+        // In July 2026 (nominal payday 1): only monthly (50) = 50
+        let july_total = total_effective_outgoings_in_cycle(&list, NaiveDate::from_ymd_opt(2026, 7, 15).unwrap(), 1);
         assert_eq!(july_total, 50.0);
     }
 
