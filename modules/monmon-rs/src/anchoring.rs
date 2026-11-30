@@ -153,46 +153,104 @@ fn add_months_ym(year: i32, month: u32, delta: i32) -> (i32, u32) {
     (new_year, new_month)
 }
 
-pub fn find_last_payday_date(as_of: NaiveDate, nominal_payday: i32) -> NaiveDate {
-    // A nominal payday on the 1st/2nd can shift backward across a month boundary into the
-    // previous calendar month (e.g. Sun 1 Nov 2026 -> Fri 30 Oct 2026). Check prev, current,
-    // and next nominal months and pick the latest actual payday <= as_of.
-    let mut best: Option<NaiveDate> = None;
+pub fn find_cycle_nominal_months(
+    as_of: NaiveDate,
+    nominal_payday: i32,
+) -> ((i32, u32), (i32, u32), NaiveDate, NaiveDate) {
+    let mut best: Option<((i32, u32), NaiveDate)> = None;
     for delta in -1..=1 {
         let (y, m) = add_months_ym(as_of.year(), as_of.month(), delta);
         let candidate = get_actual_payday_date(nominal_payday, y, m);
         if candidate <= as_of {
             best = Some(match best {
-                Some(b) => b.max(candidate),
-                None => candidate,
+                Some((prev_ym, prev_d)) if prev_d >= candidate => (prev_ym, prev_d),
+                _ => ((y, m), candidate),
             });
         }
     }
-    best.unwrap_or_else(|| {
+    let ((start_y, start_m), cycle_start) = best.unwrap_or_else(|| {
         let (y, m) = add_months_ym(as_of.year(), as_of.month(), -1);
-        get_actual_payday_date(nominal_payday, y, m)
-    })
+        ((y, m), get_actual_payday_date(nominal_payday, y, m))
+    });
+    let (end_y, end_m) = add_months_ym(start_y, start_m, 1);
+    let cycle_end = get_actual_payday_date(nominal_payday, end_y, end_m);
+    ((start_y, start_m), (end_y, end_m), cycle_start, cycle_end)
+}
+
+pub fn find_last_payday_date(as_of: NaiveDate, nominal_payday: i32) -> NaiveDate {
+    let (_, _, cycle_start, _) = find_cycle_nominal_months(as_of, nominal_payday);
+    cycle_start
 }
 
 pub fn find_next_payday_date(as_of: NaiveDate, nominal_payday: i32) -> NaiveDate {
-    // Check current, next, and +2 nominal months and pick the earliest actual payday strictly > as_of,
-    // so a shifted payday landing on `as_of` itself (e.g. Fri 30 Oct 2026 for Sun 1 Nov 2026)
-    // advances cleanly to Dec 2026 instead of returning `as_of`.
-    let mut best: Option<NaiveDate> = None;
-    for delta in 0..=2 {
-        let (y, m) = add_months_ym(as_of.year(), as_of.month(), delta);
-        let candidate = get_actual_payday_date(nominal_payday, y, m);
-        if candidate > as_of {
-            best = Some(match best {
-                Some(b) => b.min(candidate),
-                None => candidate,
-            });
+    let (_, _, _, cycle_end) = find_cycle_nominal_months(as_of, nominal_payday);
+    cycle_end
+}
+
+/// Resolves the single actual due date for an outgoing within the active pay cycle containing `as_of`.
+/// - Monthly outgoings (`outgoing_month` is `None` or `<= 0`) occur exactly once per pay cycle:
+///   nominal day `>= nominal_payday` maps to the cycle's start nominal month; `< nominal_payday` maps
+///   to the cycle's end nominal month.
+/// - Yearly / multi-year outgoings (`outgoing_month = Some(m)` with `m > 0`) are returned only if an
+///   eligible occurrence falls within `[cycle_start, cycle_end)`.
+pub fn resolve_outgoing_date_in_cycle(
+    outgoing_day: i32,
+    outgoing_month: Option<i32>,
+    year_interval: Option<i32>,
+    starting_year: Option<i32>,
+    as_of: NaiveDate,
+    nominal_payday: i32,
+) -> Option<NaiveDate> {
+    let ((start_y, start_m), (end_y, end_m), cycle_start, cycle_end) =
+        find_cycle_nominal_months(as_of, nominal_payday);
+
+    match outgoing_month {
+        Some(m) if m > 0 => {
+            let month_u32 = (m as u32).clamp(1, 12);
+            let interval = year_interval.unwrap_or(1).max(1);
+            let years = if cycle_start.year() == cycle_end.year() {
+                vec![cycle_start.year()]
+            } else {
+                vec![cycle_start.year(), cycle_end.year()]
+            };
+
+            for y in years {
+                let start_yr = starting_year.unwrap_or(y);
+                if y < start_yr || (y - start_yr) % interval != 0 {
+                    continue;
+                }
+                let due_date = get_actual_outgoing_date(outgoing_day, y, month_u32);
+                if due_date >= cycle_start && due_date < cycle_end {
+                    return Some(due_date);
+                }
+            }
+            None
+        }
+        _ => {
+            let nom_pay = nominal_payday.max(1);
+            let (target_y, target_m) = if outgoing_day >= nom_pay {
+                (start_y, start_m)
+            } else {
+                (end_y, end_m)
+            };
+            Some(get_actual_outgoing_date(outgoing_day, target_y, target_m))
         }
     }
-    best.unwrap_or_else(|| {
-        let (y, m) = add_months_ym(as_of.year(), as_of.month(), 1);
-        get_actual_payday_date(nominal_payday, y, m)
-    })
+}
+
+/// Formats a day-of-month (1..=31) with an English ordinal suffix (e.g. `1st`, `2nd`, `28th`).
+pub fn format_ordinal_day(day: u32) -> String {
+    let suffix = if (11..=13).contains(&(day % 100)) {
+        "th"
+    } else {
+        match day % 10 {
+            1 => "st",
+            2 => "nd",
+            3 => "rd",
+            _ => "th",
+        }
+    };
+    format!("{}{}", day, suffix)
 }
 
 /// Rules 2 & 3: Outgoings Anchoring
@@ -352,5 +410,90 @@ mod tests {
         // One day before shifted payday (29 Oct) belongs to 1 Oct -> 30 Oct cycle
         assert_eq!(find_last_payday_date(oct_29, 1), oct_01);
         assert_eq!(find_next_payday_date(oct_29, 1), oct_30);
+    }
+
+    #[test]
+    fn test_resolve_outgoing_date_in_cycle_on_month_end_payday_nov_30() {
+        // Today is Monday 2026-11-30 (actual payday for nominal 31).
+        // Cycle is 2026-11-30 -> 2026-12-31.
+        let today = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+
+        // Monthly outgoing on day 2 -> 2026-12-02 (pending, strictly after today!)
+        assert_eq!(
+            resolve_outgoing_date_in_cycle(2, None, None, None, today, 31),
+            Some(NaiveDate::from_ymd_opt(2026, 12, 2).unwrap())
+        );
+        // Monthly outgoing on day 28 -> 2026-12-28 is Boxing Day sub Bank Holiday -> 2026-12-29 (pending!)
+        assert_eq!(
+            resolve_outgoing_date_in_cycle(28, None, None, None, today, 31),
+            Some(NaiveDate::from_ymd_opt(2026, 12, 29).unwrap())
+        );
+        // Monthly outgoing on day 30 -> 2026-12-30 (pending, occurs once in cycle!)
+        assert_eq!(
+            resolve_outgoing_date_in_cycle(30, None, None, None, today, 31),
+            Some(NaiveDate::from_ymd_opt(2026, 12, 30).unwrap())
+        );
+        // Monthly outgoing on day 31 (>= nominal payday 31) -> anchored to Nov 30 (due today)
+        assert_eq!(
+            resolve_outgoing_date_in_cycle(31, None, None, None, today, 31),
+            Some(NaiveDate::from_ymd_opt(2026, 11, 30).unwrap())
+        );
+
+        // Yearly outgoing in December (Dec 29 car insurance) falls inside Nov 30 -> Dec 31 cycle!
+        assert_eq!(
+            resolve_outgoing_date_in_cycle(29, Some(12), Some(1), Some(2026), today, 31),
+            Some(NaiveDate::from_ymd_opt(2026, 12, 29).unwrap())
+        );
+        // Yearly outgoing in November (Nov 15) was in the previous cycle -> NOT due in Nov 30 -> Dec 31 cycle!
+        assert_eq!(
+            resolve_outgoing_date_in_cycle(15, Some(11), Some(1), Some(2026), today, 31),
+            None
+        );
+    }
+
+    #[test]
+    fn test_resolve_outgoing_date_in_cycle_mid_month_payday_25_and_year_rollover() {
+        // Nominal payday 25: on 2026-11-25, cycle is 2026-11-25 -> 2026-12-24.
+        let nov_25 = NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
+        assert_eq!(
+            resolve_outgoing_date_in_cycle(25, None, None, None, nov_25, 25),
+            Some(NaiveDate::from_ymd_opt(2026, 11, 25).unwrap())
+        );
+        assert_eq!(
+            resolve_outgoing_date_in_cycle(27, None, None, None, nov_25, 25),
+            Some(NaiveDate::from_ymd_opt(2026, 11, 27).unwrap())
+        );
+        assert_eq!(
+            resolve_outgoing_date_in_cycle(5, None, None, None, nov_25, 25),
+            Some(NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()) // Dec 5 is Sat -> Mon Dec 7
+        );
+
+        // On 2026-12-31 (nominal payday 31), cycle is 2026-12-31 -> 2027-01-29.
+        // Bi-yearly Jan 28 bill starting 2025 is due in 2027 (not 2026).
+        let dec_31 = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        assert_eq!(
+            resolve_outgoing_date_in_cycle(28, Some(1), Some(2), Some(2025), dec_31, 31),
+            Some(NaiveDate::from_ymd_opt(2027, 1, 28).unwrap())
+        );
+        // Dec 29 yearly bill from 2026 is before cycle_start (Dec 31) -> None
+        assert_eq!(
+            resolve_outgoing_date_in_cycle(29, Some(12), Some(1), Some(2026), dec_31, 31),
+            None
+        );
+    }
+
+    #[test]
+    fn test_resolve_outgoing_date_in_cycle_shifted_first_of_month_payday() {
+        // Nominal payday 1: Sun 1 Nov 2026 shifts back to Fri 30 Oct 2026.
+        // On Fri 30 Oct 2026, cycle is 2026-10-30 -> 2026-12-01 (nominal Nov).
+        let oct_30 = NaiveDate::from_ymd_opt(2026, 10, 30).unwrap();
+        assert_eq!(
+            resolve_outgoing_date_in_cycle(1, None, None, None, oct_30, 1),
+            Some(NaiveDate::from_ymd_opt(2026, 11, 2).unwrap()) // Nov 1 is Sun -> Mon Nov 2
+        );
+        assert_eq!(
+            resolve_outgoing_date_in_cycle(15, None, None, None, oct_30, 1),
+            Some(NaiveDate::from_ymd_opt(2026, 11, 16).unwrap()) // Nov 15 is Sun -> Mon Nov 16
+        );
     }
 }

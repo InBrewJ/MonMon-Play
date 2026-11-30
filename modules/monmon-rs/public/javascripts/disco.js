@@ -1,11 +1,19 @@
 (function () {
   'use strict';
 
+  var DISMISSED_PAYDAY_KEY = 'monmon-disco-dismissed-payday';
+  var DISMISSED_SNACKBARS_KEY = 'monmon-dismissed-snackbars';
+
   var canvas, ctx;
   var sparkles = [];
   var animFrameId = null;
   var isRunning = false;
   var maxSparkles = 50;
+  var currentPaydayState = {
+    isPayday: false,
+    paydayDate: '',
+    dangerDay: '25th'
+  };
 
   var DISCO_COLORS = [
     '#ffffff', // Diamond white
@@ -17,29 +25,45 @@
     '#fed7aa'  // Warm peach
   ];
 
-  function shouldActivateDisco() {
-    var slot = document.getElementById('disco-header-slot');
-    var isPayday = slot && slot.getAttribute('data-is-payday') === 'true';
+  function getDismissedPayday(storage) {
+    var store = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+    if (!store) return null;
+    try {
+      return store.getItem(DISMISSED_PAYDAY_KEY);
+    } catch (e) {
+      return null;
+    }
+  }
 
-    // URL override (?disco=true or ?disco=false)
-    var urlParams = new URLSearchParams(window.location.search);
-    if (urlParams.get('disco') === 'true') {
-      try { sessionStorage.setItem('monmon-disco', 'on'); } catch (e) {}
+  function saveDismissedPayday(paydayDate, storage) {
+    var store = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+    if (!store || !paydayDate) return;
+    try {
+      store.setItem(DISMISSED_PAYDAY_KEY, paydayDate);
+    } catch (e) {}
+  }
+
+  /**
+   * Pure decision function for whether Payday Disco Mode should activate.
+   * Dismissal is keyed by `state.paydayDate` (YYYY-MM-DD) in localStorage so
+   * tapping the disco ball keeps it dismissed across reloads/sessions until
+   * the next payday arrives.
+   */
+  function shouldActivateDiscoState(state, searchString, dismissedPayday) {
+    var params = new URLSearchParams(searchString || '');
+    if (params.get('disco') === 'true') {
       return true;
     }
-    if (urlParams.get('disco') === 'false') {
-      try { sessionStorage.setItem('monmon-disco', 'off'); } catch (e) {}
+    if (params.get('disco') === 'false') {
       return false;
     }
-
-    // User preference in sessionStorage
-    try {
-      var saved = sessionStorage.getItem('monmon-disco');
-      if (saved === 'on') return true;
-      if (saved === 'off') return false;
-    } catch (e) {}
-
-    return isPayday;
+    if (!state || !state.isPayday) {
+      return false;
+    }
+    if (state.paydayDate && dismissedPayday === state.paydayDate) {
+      return false;
+    }
+    return true;
   }
 
   function Sparkle(w, h, originX, originY) {
@@ -166,7 +190,28 @@
     }
   }
 
-  function initSnackbars(dangerDay) {
+  function loadDismissedSnackbars(paydayDate) {
+    try {
+      var raw = localStorage.getItem(DISMISSED_SNACKBARS_KEY);
+      if (!raw) return {};
+      var parsed = JSON.parse(raw);
+      if (parsed && parsed.paydayDate === paydayDate && parsed.dismissed) {
+        return parsed.dismissed;
+      }
+    } catch (e) {}
+    return {};
+  }
+
+  function saveDismissedSnackbars(paydayDate, dismissed) {
+    try {
+      localStorage.setItem(
+        DISMISSED_SNACKBARS_KEY,
+        JSON.stringify({ paydayDate: paydayDate || '', dismissed: dismissed })
+      );
+    } catch (e) {}
+  }
+
+  function initSnackbars(dangerDay, paydayDate) {
     if (document.getElementById('payday-snackbar-container')) return;
 
     var container = document.createElement('div');
@@ -181,17 +226,13 @@
       { id: 'calm', icon: '🌱', text: "be calm, think of the future" }
     ];
 
-    var dismissed = {};
-    try {
-      var saved = sessionStorage.getItem('monmon-dismissed-snackbars');
-      if (saved) dismissed = JSON.parse(saved);
-    } catch (e) {}
+    var dismissed = loadDismissedSnackbars(paydayDate);
 
     messages.forEach(function (msg, idx) {
       if (dismissed[msg.id]) return;
 
       setTimeout(function () {
-        if (!container.parentElement) return;
+        if (!container.parentElement || !isRunning) return;
 
         var bar = document.createElement('div');
         bar.className = 'payday-snackbar';
@@ -214,9 +255,7 @@
         closeBtn.addEventListener('click', function () {
           bar.style.animation = 'snackbarSlideOut 0.25s forwards';
           dismissed[msg.id] = true;
-          try {
-            sessionStorage.setItem('monmon-dismissed-snackbars', JSON.stringify(dismissed));
-          } catch (e) {}
+          saveDismissedSnackbars(paydayDate, dismissed);
           setTimeout(function () {
             if (bar.parentElement) {
               bar.parentElement.removeChild(bar);
@@ -239,37 +278,65 @@
     }
   }
 
-  function setDiscoMode(active, savePref) {
+  function setDiscoMode(active) {
     var slot = document.getElementById('disco-header-slot');
     if (slot) {
       slot.style.display = active ? 'flex' : 'none';
     }
     if (active) {
       startSparkles();
-      var dangerDay = slot ? slot.getAttribute('data-danger-day') : '25th';
-      initSnackbars(dangerDay);
-      if (savePref) {
-        try { sessionStorage.setItem('monmon-disco', 'on'); } catch (e) {}
-      }
+      initSnackbars(currentPaydayState.dangerDay, currentPaydayState.paydayDate);
     } else {
       stopSparkles();
       removeSnackbars();
-      if (savePref) {
-        try { sessionStorage.setItem('monmon-disco', 'off'); } catch (e) {}
-      }
     }
+  }
+
+  function dismissDiscoUntilNextPayday() {
+    if (currentPaydayState.paydayDate) {
+      saveDismissedPayday(currentPaydayState.paydayDate);
+    }
+    setDiscoMode(false);
+  }
+
+  function applyPaydayState(state) {
+    currentPaydayState = {
+      isPayday: Boolean(state && state.isPayday),
+      paydayDate: (state && state.paydayDate) || '',
+      dangerDay: (state && state.dangerDay) || '25th'
+    };
+
+    var slot = document.getElementById('disco-header-slot');
+    if (slot) {
+      slot.setAttribute('data-is-payday', currentPaydayState.isPayday ? 'true' : 'false');
+      if (currentPaydayState.paydayDate) {
+        slot.setAttribute('data-payday-date', currentPaydayState.paydayDate);
+      }
+      slot.setAttribute('data-danger-day', currentPaydayState.dangerDay);
+    }
+
+    var dismissedPayday = getDismissedPayday();
+    var active = shouldActivateDiscoState(
+      currentPaydayState,
+      typeof window !== 'undefined' ? window.location.search : '',
+      dismissedPayday
+    );
+    setDiscoMode(active);
   }
 
   function init() {
     var slot = document.getElementById('disco-header-slot');
     if (!slot) return;
 
-    var active = shouldActivateDisco();
-    setDiscoMode(active, false);
-
+    // Bind tap/click and keyboard dismissal (persists until next payday)
     slot.addEventListener('click', function () {
-      var nextState = !isRunning;
-      setDiscoMode(nextState, true);
+      dismissDiscoUntilNextPayday();
+    });
+    slot.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        dismissDiscoUntilNextPayday();
+      }
     });
 
     document.addEventListener('visibilitychange', function () {
@@ -282,11 +349,60 @@
         animFrameId = requestAnimationFrame(loop);
       }
     });
+
+    // If DOM attributes were pre-populated, apply immediately; otherwise check ?disco=true
+    // immediately and hydrate live payday status from /api/user/accessStatus.
+    var attrPayday = slot.getAttribute('data-is-payday');
+    if (attrPayday !== null) {
+      applyPaydayState({
+        isPayday: attrPayday === 'true',
+        paydayDate: slot.getAttribute('data-payday-date') || '',
+        dangerDay: slot.getAttribute('data-danger-day') || '25th'
+      });
+      return;
+    }
+
+    var params = new URLSearchParams(window.location.search);
+    if (params.get('disco') === 'true') {
+      setDiscoMode(true);
+    }
+
+    var isOffline =
+      (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+      (document.body && document.body.classList.contains('is-offline'));
+
+    if (typeof fetch === 'function' && !isOffline) {
+      fetch('/api/user/accessStatus', { credentials: 'same-origin' })
+        .then(function (r) {
+          if (!r.ok) return null;
+          return r.json();
+        })
+        .then(function (data) {
+          if (!data || !data.authenticated) return;
+          applyPaydayState({
+            isPayday: Boolean(data.isPayday),
+            paydayDate: data.paydayDate || '',
+            dangerDay: data.dangerDay || '25th'
+          });
+        })
+        .catch(function () {});
+    }
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
-  } else {
-    init();
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      DISMISSED_PAYDAY_KEY: DISMISSED_PAYDAY_KEY,
+      shouldActivateDiscoState: shouldActivateDiscoState,
+      getDismissedPayday: getDismissedPayday,
+      saveDismissedPayday: saveDismissedPayday
+    };
+  }
+
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
   }
 })();

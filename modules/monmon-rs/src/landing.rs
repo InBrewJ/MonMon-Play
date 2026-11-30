@@ -5,9 +5,38 @@ use axum::{
     http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Json, Redirect, Response},
 };
+use chrono::Datelike;
 use serde_json::Value;
 
 use crate::AppState;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaydayDiscoStatus {
+    pub is_payday: bool,
+    pub payday_date: String,
+    pub next_payday_date: String,
+    pub danger_day: String,
+}
+
+pub fn compute_payday_disco_status(
+    today: chrono::NaiveDate,
+    nominal_payday: i32,
+) -> PaydayDiscoStatus {
+    let nominal = nominal_payday.max(1);
+    let cycle_start = crate::anchoring::find_last_payday_date(today, nominal);
+    let cycle_end = crate::anchoring::find_next_payday_date(today, nominal);
+    let is_payday = today == cycle_start;
+    let danger_date = cycle_end - chrono::Duration::days(3);
+    let danger_day = crate::anchoring::format_ordinal_day(danger_date.day());
+
+    PaydayDiscoStatus {
+        is_payday,
+        payday_date: cycle_start.format("%Y-%m-%d").to_string(),
+        next_payday_date: cycle_end.format("%Y-%m-%d").to_string(),
+        danger_day,
+    }
+}
 
 #[derive(Template)]
 #[template(path = "landing.html")]
@@ -105,12 +134,29 @@ pub async fn get_access_status_api(
 
     let approved = status == "APPROVED";
 
+    let (today, is_time_travel) = crate::time_travel::get_effective_date(&headers);
+    let as_of = if is_time_travel { Some(today) } else { None };
+    let incomings = crate::db::list_incomings_as_of(&state.pool, &user_id, as_of)
+        .await
+        .unwrap_or_default();
+    let nominal_payday = incomings
+        .iter()
+        .find(|i| i.payday.unwrap_or(false))
+        .map(|i| i.incoming_month_day)
+        .unwrap_or(25)
+        .max(1);
+    let disco = compute_payday_disco_status(today, nominal_payday);
+
     Json(serde_json::json!({
         "authenticated": true,
         "approved": approved,
         "status": status,
         "userId": user_id,
-        "username": username
+        "username": username,
+        "isPayday": disco.is_payday,
+        "paydayDate": disco.payday_date,
+        "nextPaydayDate": disco.next_payday_date,
+        "dangerDay": disco.danger_day
     }))
 }
 
@@ -247,6 +293,30 @@ mod tests {
             !html.contains("https://"),
             "offline page must not contain external https:// CDN URLs"
         );
+    }
+
+    #[test]
+    fn test_compute_payday_disco_status_on_payday_and_non_payday() {
+        // Payday Monday 2026-11-30 (nominal payday 31), next payday 2026-12-31, danger day = 28th
+        let nov_30 = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let on_payday = super::compute_payday_disco_status(nov_30, 31);
+        assert!(on_payday.is_payday);
+        assert_eq!(on_payday.payday_date, "2026-11-30");
+        assert_eq!(on_payday.next_payday_date, "2026-12-31");
+        assert_eq!(on_payday.danger_day, "28th");
+
+        // Next day (Dec 1) is NOT payday; payday_date stays 2026-11-30
+        let dec_1 = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let after_payday = super::compute_payday_disco_status(dec_1, 31);
+        assert!(!after_payday.is_payday);
+        assert_eq!(after_payday.payday_date, "2026-11-30");
+
+        // Next payday (Dec 31) IS payday again with a NEW payday_date so prior dismissal resets!
+        let dec_31 = chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let next_payday = super::compute_payday_disco_status(dec_31, 31);
+        assert!(next_payday.is_payday);
+        assert_eq!(next_payday.payday_date, "2026-12-31");
+        assert_ne!(next_payday.payday_date, on_payday.payday_date);
     }
 }
 

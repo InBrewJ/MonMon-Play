@@ -968,6 +968,83 @@ pub async fn find_erratic_balances(
     Ok(results)
 }
 
+#[derive(Debug, Clone)]
+pub struct YearlyBillsReserveInfo {
+    pub account_name: Option<String>,
+    pub calc: crate::models::YearlyBillsReserveCalculation,
+}
+
+pub async fn load_user_yearly_bills_reserve(
+    pool: &PgPool,
+    user_id: &str,
+    as_of_date: chrono::NaiveDate,
+    nominal_payday: i32,
+    outgoings: &[Outgoing],
+    as_of_epoch_end: Option<i64>,
+) -> Option<YearlyBillsReserveInfo> {
+    let yearly_acc_id: Option<i64> = sqlx::query_scalar(
+        r#"
+        SELECT yearly_bills_account_id
+        FROM user_access
+        WHERE userid = $1 OR user_id = $1 OR username = $1
+        ORDER BY CASE WHEN yearly_bills_account_id IS NOT NULL THEN 0 ELSE 1 END, id ASC
+        LIMIT 1
+        "#,
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten();
+
+    let acc_id = yearly_acc_id?;
+
+    let account_name: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM account WHERE id = $1 LIMIT 1",
+    )
+    .bind(acc_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+
+    let dest_bal: f32 = if let Some(cutoff) = as_of_epoch_end {
+        sqlx::query_scalar(
+            "SELECT COALESCE(value, 0.0)::real FROM balance WHERE account_id = $1 AND (archived IS NULL OR archived = false) AND (CASE WHEN timestamp > 100000000000 THEN timestamp / 1000 ELSE timestamp END) <= $2 ORDER BY (CASE WHEN timestamp > 100000000000 THEN timestamp / 1000 ELSE timestamp END) DESC, id DESC LIMIT 1",
+        )
+        .bind(acc_id)
+        .bind(cutoff)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(0.0)
+    } else {
+        sqlx::query_scalar(
+            "SELECT COALESCE(value, 0.0)::real FROM balance WHERE account_id = $1 AND (archived IS NULL OR archived = false) ORDER BY timestamp DESC, id DESC LIMIT 1",
+        )
+        .bind(acc_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(0.0)
+    };
+
+    let calc = crate::models::calculate_yearly_bills_monthly_saving(
+        as_of_date,
+        nominal_payday,
+        outgoings,
+        dest_bal,
+    );
+
+    Some(YearlyBillsReserveInfo {
+        account_name,
+        calc,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

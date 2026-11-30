@@ -420,6 +420,10 @@ pub async fn get_monthly_pot_page(
     let spog_metrics = calculate_spog(&state.pool, &user_id).await.unwrap_or_else(|_| crate::spog::SpogMetrics {
         incoming_total: crate::money::Pence::ZERO,
         outgoing_total: crate::money::Pence::ZERO,
+        yearly_bills_reserve: crate::money::Pence::ZERO,
+        yearly_bills_reserve_account: None,
+        yearly_bills_reserve_tooltip: None,
+        yearly_bills_count: 0,
         surplus: crate::money::Pence::ZERO,
         baseline: crate::money::Pence::ZERO,
         bills_only_baseline: crate::money::Pence::ZERO,

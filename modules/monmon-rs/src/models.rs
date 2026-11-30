@@ -205,6 +205,31 @@ pub fn total_effective_outgoings(outgoings: &[Outgoing], as_of: chrono::NaiveDat
         .sum()
 }
 
+pub fn total_effective_outgoings_in_cycle(
+    outgoings: &[Outgoing],
+    as_of: chrono::NaiveDate,
+    nominal_payday: i32,
+) -> f32 {
+    outgoings
+        .iter()
+        .filter(|o| {
+            !o.paused.unwrap_or(false)
+                && !o.archived.unwrap_or(false)
+                && !o.hidden_from_total.unwrap_or(false)
+                && crate::anchoring::resolve_outgoing_date_in_cycle(
+                    o.outgoing_day,
+                    o.outgoing_month,
+                    o.year_interval,
+                    o.starting_year,
+                    as_of,
+                    nominal_payday,
+                )
+                .is_some()
+        })
+        .map(|o| o.cost)
+        .sum()
+}
+
 /// Counts how many paydays occur strictly between `today` and `due_date`.
 /// If today is on or after `due_date`, returns 0.
 /// If today itself is an actual payday, that payday is counted since it is an immediate opportunity
@@ -773,5 +798,32 @@ mod tests {
         assert_eq!(res.breakdown[0].monthly_saving, 32.50);
         assert_eq!(res.breakdown[1].name, "April Insurance");
         assert_eq!(res.breakdown[1].monthly_saving, 90.00);
+    }
+
+    #[test]
+    fn test_total_effective_outgoings_in_cycle_includes_december_yearly_bills_on_nov_30_payday() {
+        let mut monthly = make_test_outgoing(None, None, None);
+        monthly.cost = 100.0;
+        monthly.outgoing_day = 4;
+
+        let mut dec_yearly = make_test_outgoing(Some(12), Some(1), Some(2026));
+        dec_yearly.cost = 500.0;
+        dec_yearly.outgoing_day = 3;
+
+        let mut nov_yearly = make_test_outgoing(Some(11), Some(1), Some(2026));
+        nov_yearly.cost = 80.0;
+        nov_yearly.outgoing_day = 15;
+
+        let outgoings = vec![monthly, dec_yearly, nov_yearly];
+
+        // On Nov 30 payday (nominal 31, cycle Nov 30 -> Dec 31):
+        // monthly (100) + dec_yearly (500) = 600; nov_yearly (Nov 15) was last cycle!
+        let nov_30 = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        assert_eq!(total_effective_outgoings_in_cycle(&outgoings, nov_30, 31), 600.0);
+
+        // On Nov 15 (cycle Oct 30 -> Nov 30):
+        // monthly (100) + nov_yearly (80) = 180; dec_yearly is next cycle!
+        let nov_15 = NaiveDate::from_ymd_opt(2026, 11, 15).unwrap();
+        assert_eq!(total_effective_outgoings_in_cycle(&outgoings, nov_15, 31), 180.0);
     }
 }

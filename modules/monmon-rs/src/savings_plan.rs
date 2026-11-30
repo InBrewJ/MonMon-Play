@@ -52,6 +52,11 @@ pub struct SavingsPlanDto {
     pub name: String,
     pub savings_percentage: i32,
     pub incoming_total: f32,
+    pub outgoing_total: f32,
+    pub yearly_bills_reserve: f32,
+    pub yearly_bills_reserve_account: Option<String>,
+    pub yearly_bills_reserve_tooltip: Option<String>,
+    pub yearly_bills_count: usize,
     pub target_amount: f32,
     pub total_allocated: f32,
     pub unallocated_amount: f32,
@@ -60,7 +65,22 @@ pub struct SavingsPlanDto {
     pub previous_plans: Vec<SavingsPlanSummaryDto>,
 }
 
+pub fn compute_max_surplus_after_reserve(
+    incoming_total: f32,
+    outgoing_total: f32,
+    yearly_bills_reserve: f32,
+) -> f32 {
+    let raw = (incoming_total - outgoing_total - yearly_bills_reserve.max(0.0)).max(0.0);
+    (raw * 100.0).round() / 100.0
+}
+
 impl SavingsPlanDto {
+    pub fn has_yearly_bills_reserve(&self) -> bool {
+        self.yearly_bills_reserve >= 0.005
+    }
+    pub fn is_percentage_over_max(&self) -> bool {
+        self.savings_percentage > self.max_percent()
+    }
     pub fn is_overallocated(&self) -> bool {
         self.unallocated_amount < 0.0
     }
@@ -452,10 +472,17 @@ pub async fn get_user_incoming_total(pool: &PgPool, user_id: &str) -> f32 {
     }
 }
 
-pub async fn get_user_outgoing_total(pool: &PgPool, user_id: &str) -> f32 {
-    let outgoings = crate::db::list_outgoings(pool, user_id).await.unwrap_or_default();
-    let today = chrono::Local::now().date_naive();
-    crate::models::total_effective_outgoings(&outgoings, today)
+pub async fn get_user_nominal_payday(pool: &PgPool, user_id: &str) -> i32 {
+    sqlx::query_scalar(
+        "SELECT incomingmonthday FROM incoming WHERE (userid = $1 OR user_id = $1) AND (archived IS NULL OR archived = false) AND payday = true ORDER BY id ASC LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(25)
+    .max(1)
 }
 
 pub async fn get_or_create_active_plan(pool: &PgPool, user_id: &str) -> Result<SavingsPlanDto, sqlx::Error> {
@@ -584,8 +611,30 @@ pub async fn get_or_create_active_plan(pool: &PgPool, user_id: &str) -> Result<S
     }
 
     let incoming_total = get_user_incoming_total(pool, &resolved).await;
-    let outgoing_total = get_user_outgoing_total(pool, &resolved).await;
-    let max_surplus = (incoming_total - outgoing_total).max(0.0);
+    let outgoings = crate::db::list_outgoings(pool, &resolved).await.unwrap_or_default();
+    let today = chrono::Local::now().date_naive();
+    let nominal_payday = get_user_nominal_payday(pool, &resolved).await;
+    let outgoing_total = crate::models::total_effective_outgoings_in_cycle(&outgoings, today, nominal_payday);
+    let yearly_reserve_info = crate::db::load_user_yearly_bills_reserve(
+        pool,
+        &resolved,
+        today,
+        nominal_payday,
+        &outgoings,
+        None,
+    )
+    .await;
+    let (yearly_bills_reserve, yearly_bills_reserve_account, yearly_bills_reserve_tooltip, yearly_bills_count) =
+        match yearly_reserve_info {
+            Some(info) if info.calc.monthly_saving >= 0.005 => (
+                info.calc.monthly_saving,
+                info.account_name,
+                Some(info.calc.format_tooltip()),
+                info.calc.upcoming_count,
+            ),
+            _ => (0.0, None, None, 0),
+        };
+    let max_surplus = compute_max_surplus_after_reserve(incoming_total, outgoing_total, yearly_bills_reserve);
     let target_amount = (savings_percentage as f32 / 100.0) * incoming_total;
     let total_allocated: f32 = items.iter().map(|it| it.monthly_amount).sum();
     let unallocated_amount = target_amount - total_allocated;
@@ -624,6 +673,11 @@ pub async fn get_or_create_active_plan(pool: &PgPool, user_id: &str) -> Result<S
         name,
         savings_percentage,
         incoming_total: (incoming_total * 100.0).round() / 100.0,
+        outgoing_total: (outgoing_total * 100.0).round() / 100.0,
+        yearly_bills_reserve: (yearly_bills_reserve * 100.0).round() / 100.0,
+        yearly_bills_reserve_account,
+        yearly_bills_reserve_tooltip,
+        yearly_bills_count,
         target_amount: (target_amount * 100.0).round() / 100.0,
         total_allocated: (total_allocated * 100.0).round() / 100.0,
         unallocated_amount: (unallocated_amount * 100.0).round() / 100.0,
@@ -1897,6 +1951,11 @@ mod tests {
             name: "Test Plan".into(),
             savings_percentage: 10,
             incoming_total: 3000.0,
+            outgoing_total: 1000.0,
+            yearly_bills_reserve: 0.0,
+            yearly_bills_reserve_account: None,
+            yearly_bills_reserve_tooltip: None,
+            yearly_bills_count: 0,
             target_amount: 300.0,
             total_allocated: 300.0,
             unallocated_amount: 0.0,
@@ -1939,5 +1998,40 @@ mod tests {
         };
         assert!(!pot_no_budget.has_budget());
         assert_eq!(pot_no_budget.target_budget(), 350.0);
+    }
+
+    #[test]
+    fn test_yearly_bills_reserve_reduces_max_surplus_slider_cap_and_breadline() {
+        // Income: £3000, Direct outgoings: £700, Yearly Bills Reserve: £200
+        // Max surplus before savings slider = 3000 - 700 - 200 = 2100 -> max_percent = 70% (instead of 76%)
+        let max_surplus = compute_max_surplus_after_reserve(3000.0, 700.0, 200.0);
+        assert_eq!(max_surplus, 2100.0);
+
+        let plan = SavingsPlanDto {
+            id: 1,
+            user_id: "demo".into(),
+            name: "Test Plan".into(),
+            savings_percentage: 50,
+            incoming_total: 3000.0,
+            outgoing_total: 700.0,
+            yearly_bills_reserve: 200.0,
+            yearly_bills_reserve_account: Some("Yearly Bills Pot".into()),
+            yearly_bills_reserve_tooltip: Some("• Insurance: £200.00/mo".into()),
+            yearly_bills_count: 1,
+            target_amount: 1500.0,
+            total_allocated: 1500.0,
+            unallocated_amount: 0.0,
+            max_surplus,
+            items: vec![],
+            previous_plans: vec![],
+        };
+
+        assert_eq!(plan.max_percent(), 70);
+        // Living allowance = 2100 - 1500 = 600 (reflects both outgoings and Yearly Bills Reserve!)
+        assert_eq!(plan.breadline_month(), 600.0);
+        assert!(plan.has_yearly_bills_reserve());
+        assert!(!plan.is_percentage_over_max());
+        // Snap for £900 monthly pot budget: target = 2100 - 900 = 1200 => 40%
+        assert_eq!(plan.snap_percent_for_budget(900.0), 40);
     }
 }

@@ -103,6 +103,20 @@
                         <div>• <b>MAX / week</b>: £<span id="dyn-max-week">{{ metrics.max_per_week }}</span></div>
                         <div>• <b>MAX / month</b>: £<span id="dyn-max-month">{{ metrics.max_per_month }}</span></div>
                     </div>
+                    {% if metrics.yearly_bills_reserve.is_positive() %}
+                    <div id="spog-yearly-bills-reserve-note"
+                         style="margin-top: 0.65rem; padding: 6px 10px; border-radius: 6px; background: rgba(99, 102, 241, 0.09); border-left: 3px solid #6366f1; font-size: 0.8rem; color: var(--text-main); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;"
+                         title="{% if let Some(tt) = metrics.yearly_bills_reserve_tooltip %}{{ tt }}{% endif %}">
+                        <span>
+                            <i class="fas fa-calendar-check" style="color: #6366f1; margin-right: 4px;"></i>
+                            <b>Yearly Bills Reserve</b> <span style="color: var(--text-muted);">(MonMon Calc)</span>:
+                            <strong style="color: #6366f1;">−£{{ metrics.yearly_bills_reserve }}/mo</strong>
+                        </span>
+                        <a href="/myOutgoings?tab=yearly" style="font-size: 0.76rem; color: #6366f1; font-weight: 700; text-decoration: none;">
+                            {{ metrics.yearly_bills_count }} bill{% if metrics.yearly_bills_count != 1 %}s{% endif %} &rarr;
+                        </a>
+                    </div>
+                    {% endif %}
                     <div style="margin-top: 0.75rem; padding-top: 0.5rem; border-top: 1px dashed var(--border-color); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
                         <span style="font-size: 0.8rem; color: var(--text-muted);">
                             <i class="fas fa-utensils" style="color: var(--primary); margin-right: 4px;"></i> Food budget (~£50/wk)
@@ -125,6 +139,11 @@
                             <div style="grid-column: span 2; font-weight: 600; padding-top: 4px; border-top: 1px dashed var(--border-color);">
                                 • Total Outgoings: £{{ metrics.outgoing_total }}
                             </div>
+                            {% if metrics.yearly_bills_reserve.is_positive() %}
+                            <div style="grid-column: span 2; color: #6366f1; font-size: 0.85rem;" title="{% if let Some(tt) = metrics.yearly_bills_reserve_tooltip %}{{ tt }}{% endif %}">
+                                • Yearly Bills Reserve (MonMon Calc): £{{ metrics.yearly_bills_reserve }}
+                            </div>
+                            {% endif %}
                         </div>
                     </div>
                 </details>
@@ -146,8 +165,14 @@
                                 <span style="color: var(--text-muted);">+ All recurring outgoings:</span>
                                 <b>£{{ metrics.outgoing_total }}</b>
                             </div>
+                            {% if metrics.yearly_bills_reserve.is_positive() %}
+                            <div style="display: flex; justify-content: space-between;" title="{% if let Some(tt) = metrics.yearly_bills_reserve_tooltip %}{{ tt }}{% endif %}">
+                                <span style="color: #6366f1;">+ Yearly Bills Reserve (MonMon Calc):</span>
+                                <b style="color: #6366f1;">£{{ metrics.yearly_bills_reserve }}</b>
+                            </div>
+                            {% endif %}
                             <div style="display: flex; justify-content: space-between; border-top: 1px dashed var(--border-color); padding-top: 4px; font-weight: 700;">
-                                <span>Baseline (All outgoings):</span>
+                                <span>Baseline (All outgoings{% if metrics.yearly_bills_reserve.is_positive() %} + reserve{% endif %}):</span>
                                 <span style="color: var(--primary); font-size: 0.95rem;">£{{ metrics.baseline }}</span>
                             </div>
                             <div style="font-size: 0.76rem; color: var(--text-muted); margin-top: 2px; border-top: 1px dotted var(--border-color); padding-top: 3px; display: flex; justify-content: space-between;">
@@ -161,6 +186,12 @@
                                     <span style="color: var(--text-muted);">+ Recurring bills only <span title="Bills cannot be cancelled" style="cursor: help;">(cannot cancel <i class="fas fa-info-circle" style="font-size: 0.75rem;"></i>)</span>:</span>
                                     <b>£{{ metrics.bills_cost }}</b>
                                 </div>
+                                {% if metrics.yearly_bills_reserve.is_positive() %}
+                                <div style="display: flex; justify-content: space-between; font-size: 0.82rem;">
+                                    <span style="color: #6366f1;">+ Yearly Bills Reserve (MonMon Calc):</span>
+                                    <b style="color: #6366f1;">£{{ metrics.yearly_bills_reserve }}</b>
+                                </div>
+                                {% endif %}
                                 <div style="display: flex; justify-content: space-between; border-top: 1px dashed var(--border-color); padding-top: 4px; font-weight: 700;">
                                     <span title="Current spending plan allowance plus bills only (cannot cancel)">
                                         <i class="fas fa-file-invoice-dollar" style="color: #06b6d4; margin-right: 5px;"></i>Bills only baseline:
@@ -306,13 +337,21 @@
                         </tr>
                         {% for sec in sp.sections %}
                         <tr>
-                            <td style="padding: 3px 0; color: var(--text-muted);">
-                                {{ sec.heading }}
-                                {% if let Some(acc) = sec.account_name %}
-                                    <span style="font-size: 0.75rem;">({{ acc }})</span>
+                            <td style="padding: 3px 0; color: var(--text-muted);" {% if let Some(tt) = sec.breakdown_tooltip %}title="{{ tt }}"{% endif %}>
+                                {% if sec.is_grouped_sub_pot %}
+                                    <span class="spog-sub-pot-row" style="display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 4px; padding: 2px 7px; border-radius: 5px; background: rgba(99, 102, 241, 0.09); border-left: 2px solid var(--primary);">
+                                        <i class="fas fa-layer-group" style="font-size: 0.72rem; color: var(--primary);"></i>
+                                        <strong style="color: var(--text-main);">{{ sec.heading }}</strong>
+                                        <span style="font-size: 0.76rem; color: var(--text-muted);">&rarr; ({{ sec.grouped_categories_label() }})</span>
+                                    </span>
+                                {% else %}
+                                    {{ sec.heading }}
+                                    {% if let Some(acc) = sec.account_name %}
+                                        <span style="font-size: 0.75rem;">({{ acc }})</span>
+                                    {% endif %}
                                 {% endif %}
                             </td>
-                            <td style="padding: 3px 0; text-align: right; font-weight: 600;">
+                            <td style="padding: 3px 0; text-align: right; font-weight: 600; white-space: nowrap;">
                                 £{{ sec.remaining }} <span style="font-size: 0.75rem; color: var(--text-muted);">/ £{{ sec.planned_amount }}</span>
                             </td>
                         </tr>

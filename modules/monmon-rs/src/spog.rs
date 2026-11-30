@@ -13,6 +13,18 @@ pub struct SpogSpendingSectionDto {
     pub actual_spent: Pence,
     pub remaining: Pence,
     pub account_name: Option<String>,
+    #[serde(default)]
+    pub is_grouped_sub_pot: bool,
+    #[serde(default)]
+    pub grouped_categories: Vec<String>,
+    #[serde(default)]
+    pub breakdown_tooltip: Option<String>,
+}
+
+impl SpogSpendingSectionDto {
+    pub fn grouped_categories_label(&self) -> String {
+        self.grouped_categories.join(", ")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,6 +64,10 @@ pub struct SpogSavingsPlanItemDto {
 pub struct SpogMetrics {
     pub incoming_total: Pence,
     pub outgoing_total: Pence,
+    pub yearly_bills_reserve: Pence,
+    pub yearly_bills_reserve_account: Option<String>,
+    pub yearly_bills_reserve_tooltip: Option<String>,
+    pub yearly_bills_count: usize,
     pub surplus: Pence,
     pub baseline: Pence,
     pub bills_only_baseline: Pence,
@@ -278,11 +294,41 @@ fn build_spog_spending_sections(
     }
 
     let fraction = (days_left as f64 / days_between_paydays.max(1) as f64).clamp(0.0, 1.0);
-    section_defs
-        .into_iter()
-        .map(|(heading, amount, account_id)| {
-            let (actual_spent, remaining, account_name) = if let Some(aid) = account_id {
+
+    // Count how many spending plan categories share each linked account.
+    let mut account_counts: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+    for (_, _, account_id) in &section_defs {
+        if let Some(aid) = account_id {
+            *account_counts.entry(*aid).or_insert(0) += 1;
+        }
+    }
+
+    let mut emitted_grouped_accounts: std::collections::HashSet<i64> =
+        std::collections::HashSet::new();
+    let mut result = Vec::new();
+
+    for (idx, (heading, amount, account_id)) in section_defs.iter().enumerate() {
+        if let Some(aid) = *account_id {
+            if account_counts.get(&aid).copied().unwrap_or(0) > 1 {
+                if !emitted_grouped_accounts.insert(aid) {
+                    continue;
+                }
+
+                let mut combined_planned = Pence::ZERO;
+                let mut categories = Vec::new();
+                let mut tooltip_parts = Vec::new();
+                for (h, amt, other_aid) in &section_defs[idx..] {
+                    if *other_aid == Some(aid) {
+                        combined_planned += *amt;
+                        categories.push(h.clone());
+                        tooltip_parts.push(format!("{}: £{}", h, amt));
+                    }
+                }
+
                 let acc_name = resolve_spending_section_account_name(all_account_statuses, aid);
+                let display_name = acc_name
+                    .clone()
+                    .unwrap_or_else(|| format!("Account #{}", aid));
                 let spent = balance_map
                     .get(&aid)
                     .map(|b| {
@@ -290,22 +336,197 @@ fn build_spog_spending_sections(
                     })
                     .unwrap_or(0.0);
                 let spent_p = Pence::from_pounds_f32(spent);
-                let rem = (amount - spent_p).max(Pence::ZERO);
-                (spent_p, rem, acc_name)
-            } else {
-                let rem = amount * fraction;
-                (Pence::ZERO, rem, None)
-            };
+                let rem = (combined_planned - spent_p).max(Pence::ZERO);
 
-            SpogSpendingSectionDto {
-                heading,
-                planned_amount: amount,
-                actual_spent,
-                remaining,
-                account_name,
+                result.push(SpogSpendingSectionDto {
+                    heading: display_name,
+                    planned_amount: combined_planned,
+                    actual_spent: spent_p,
+                    remaining: rem,
+                    account_name: acc_name,
+                    is_grouped_sub_pot: true,
+                    grouped_categories: categories,
+                    breakdown_tooltip: Some(tooltip_parts.join(", ")),
+                });
+                continue;
             }
-        })
-        .collect()
+
+            let acc_name = resolve_spending_section_account_name(all_account_statuses, aid);
+            let spent = balance_map
+                .get(&aid)
+                .map(|b| {
+                    crate::historic_spent::calculate_account_spent(b, cycle_start_sec, now_sec)
+                })
+                .unwrap_or(0.0);
+            let spent_p = Pence::from_pounds_f32(spent);
+            let rem = (*amount - spent_p).max(Pence::ZERO);
+
+            result.push(SpogSpendingSectionDto {
+                heading: heading.clone(),
+                planned_amount: *amount,
+                actual_spent: spent_p,
+                remaining: rem,
+                account_name: acc_name,
+                is_grouped_sub_pot: false,
+                grouped_categories: Vec::new(),
+                breakdown_tooltip: None,
+            });
+        } else {
+            let rem = *amount * fraction;
+            result.push(SpogSpendingSectionDto {
+                heading: heading.clone(),
+                planned_amount: *amount,
+                actual_spent: Pence::ZERO,
+                remaining: rem,
+                account_name: None,
+                is_grouped_sub_pot: false,
+                grouped_categories: Vec::new(),
+                breakdown_tooltip: None,
+            });
+        }
+    }
+
+    result
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CycleOutgoingsSummary {
+    pub outgoing_total: Pence,
+    pub bills_cost: Pence,
+    pub rent_cost: Pence,
+    pub completed_outgoings: Pence,
+    pub pending_outgoings: Pence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountCycleOutgoings {
+    pub already_paid: Pence,
+    pub pending: Pence,
+    pub latest_due_day: Option<i32>,
+    pub latest_due_date: Option<chrono::NaiveDate>,
+    pub latest_outgoing_name: Option<String>,
+}
+
+pub fn compute_cycle_outgoings_summary(
+    user_outgoings: &[Outgoing],
+    today: chrono::NaiveDate,
+    nominal_payday: i32,
+) -> CycleOutgoingsSummary {
+    let mut outgoing_total = Pence::ZERO;
+    let mut bills_cost = Pence::ZERO;
+    let mut rent_cost = Pence::ZERO;
+    let mut completed_outgoings = Pence::ZERO;
+    let mut pending_outgoings = Pence::ZERO;
+
+    for o in user_outgoings {
+        if o.hidden_from_total.unwrap_or(false)
+            || o.paused.unwrap_or(false)
+            || o.archived.unwrap_or(false)
+        {
+            continue;
+        }
+        let Some(due_date) = crate::anchoring::resolve_outgoing_date_in_cycle(
+            o.outgoing_day,
+            o.outgoing_month,
+            o.year_interval,
+            o.starting_year,
+            today,
+            nominal_payday,
+        ) else {
+            continue;
+        };
+
+        let cost = Pence::from_pounds_f32(o.cost);
+        outgoing_total += cost;
+        if o.bill.unwrap_or(false) {
+            bills_cost += cost;
+        }
+        if o.rent.unwrap_or(false) {
+            rent_cost += cost;
+        }
+        if due_date <= today {
+            completed_outgoings += cost;
+        } else {
+            pending_outgoings += cost;
+        }
+    }
+
+    CycleOutgoingsSummary {
+        outgoing_total,
+        bills_cost,
+        rent_cost,
+        completed_outgoings,
+        pending_outgoings,
+    }
+}
+
+pub fn compute_account_cycle_outgoings(
+    user_outgoings: &[Outgoing],
+    account_id: i64,
+    today: chrono::NaiveDate,
+    nominal_payday: i32,
+) -> AccountCycleOutgoings {
+    let mut already_paid = Pence::ZERO;
+    let mut pending = Pence::ZERO;
+    let mut latest_due_day: Option<i32> = None;
+    let mut latest_due_date: Option<chrono::NaiveDate> = None;
+    let mut latest_outgoing_name: Option<String> = None;
+
+    for o in user_outgoings {
+        if o.account_id != Some(account_id) {
+            continue;
+        }
+        if o.hidden_from_total.unwrap_or(false)
+            || o.paused.unwrap_or(false)
+            || o.archived.unwrap_or(false)
+        {
+            continue;
+        }
+        let Some(due_date) = crate::anchoring::resolve_outgoing_date_in_cycle(
+            o.outgoing_day,
+            o.outgoing_month,
+            o.year_interval,
+            o.starting_year,
+            today,
+            nominal_payday,
+        ) else {
+            continue;
+        };
+
+        let cost = Pence::from_pounds_f32(o.cost);
+        if due_date <= today {
+            already_paid += cost;
+            if latest_due_date.map_or(true, |d| due_date >= d) {
+                latest_due_day = Some(due_date.day() as i32);
+                latest_due_date = Some(due_date);
+                latest_outgoing_name = Some(o.name.clone());
+            }
+        } else {
+            pending += cost;
+        }
+    }
+
+    AccountCycleOutgoings {
+        already_paid,
+        pending,
+        latest_due_day,
+        latest_due_date,
+        latest_outgoing_name,
+    }
+}
+
+pub fn compute_spog_surplus_and_baselines(
+    incoming_total: Pence,
+    outgoing_total: Pence,
+    bills_cost: Pence,
+    yearly_bills_reserve: Pence,
+    savings_plan_cost: Pence,
+) -> (Pence, Pence, Pence) {
+    let surplus =
+        (incoming_total - outgoing_total - yearly_bills_reserve - savings_plan_cost).max(Pence::ZERO);
+    let baseline = surplus + outgoing_total + yearly_bills_reserve;
+    let bills_only_baseline = surplus + bills_cost + yearly_bills_reserve;
+    (surplus, baseline, bills_only_baseline)
 }
 
 pub async fn calculate_spog(pool: &PgPool, raw_user_id: &str) -> Result<SpogMetrics, sqlx::Error> {
@@ -333,9 +554,6 @@ pub async fn calculate_spog_as_of(
     // 1. Calendar logic
     let today = as_of.unwrap_or_else(|| Local::now().date_naive());
     let as_of_epoch_end = as_of.map(|d| d.and_hms_opt(23, 59, 59).unwrap().and_utc().timestamp());
-    let today_day = today.day() as i32;
-    let current_month = today.month() as i32;
-    let current_year = today.year();
 
     // 2. Incomings
     let incomings = crate::db::list_incomings_as_of(pool, &user_id, as_of).await.unwrap_or_default();
@@ -356,54 +574,42 @@ pub async fn calculate_spog_as_of(
     let days_until_next_payday = (cycle_end - today).num_days().max(1) as i32;
     let days_left = days_until_next_payday;
 
-    // 3. Outgoings with Rent & Bill Breakdown (anchoring logic for actual outgoings due)
+    // 3. Outgoings with Rent & Bill Breakdown (pay-cycle anchored dates so payday marks cycle bills as Pending)
     let user_outgoings = crate::db::list_outgoings_as_of(pool, &user_id, as_of).await.unwrap_or_default();
+    let cycle_outgoings = compute_cycle_outgoings_summary(&user_outgoings, today, nominal_payday);
+    let outgoing_total = cycle_outgoings.outgoing_total;
+    let bills_cost = cycle_outgoings.bills_cost;
+    let rent_cost = cycle_outgoings.rent_cost;
+    let completed_outgoings = cycle_outgoings.completed_outgoings;
+    let pending_outgoings = cycle_outgoings.pending_outgoings;
 
-    let mut outgoing_total = Pence::ZERO;
-    let mut bills_cost = Pence::ZERO;
-    let mut rent_cost = Pence::ZERO;
-    let mut completed_outgoings = Pence::ZERO;
-    let mut pending_outgoings = Pence::ZERO;
+    // Yearly Bills Reserve (MonMon Calculated sinking fund — kept separate from direct outgoings/pending,
+    // deducted from surplus so SPOG MAX/day stays 1:1 aligned with Savings Plan Breadline)
+    let yearly_reserve_info = crate::db::load_user_yearly_bills_reserve(
+        pool,
+        &user_id,
+        today,
+        nominal_payday,
+        &user_outgoings,
+        as_of_epoch_end,
+    )
+    .await;
+    let (
+        yearly_bills_reserve,
+        yearly_bills_reserve_account,
+        yearly_bills_reserve_tooltip,
+        yearly_bills_count,
+    ) = match yearly_reserve_info {
+        Some(info) if info.calc.monthly_saving >= 0.005 => (
+            Pence::from_pounds_f32(info.calc.monthly_saving),
+            info.account_name,
+            Some(info.calc.format_tooltip()),
+            info.calc.upcoming_count,
+        ),
+        _ => (Pence::ZERO, None, None, 0),
+    };
 
-    for o in &user_outgoings {
-        if o.hidden_from_total.unwrap_or(false) || o.paused.unwrap_or(false) {
-            continue;
-        }
-        if let Some(m) = o.outgoing_month {
-            if m > 0 && m != current_month {
-                continue;
-            }
-            if m > 0 {
-                let interval = o.year_interval.unwrap_or(1).max(1);
-                let start_yr = o.starting_year.unwrap_or(current_year);
-                if current_year < start_yr || (current_year - start_yr) % interval != 0 {
-                    continue;
-                }
-            }
-        }
-
-        let cost = Pence::from_pounds_f32(o.cost);
-        let out_day = o.outgoing_day;
-        let bill = o.bill.unwrap_or(false);
-        let rent = o.rent.unwrap_or(false);
-
-        outgoing_total += cost;
-        if bill {
-            bills_cost += cost;
-        }
-        if rent {
-            rent_cost += cost;
-        }
-
-        let effective_day = crate::anchoring::get_effective_outgoing_day(out_day, today) as i32;
-        if effective_day <= today_day {
-            completed_outgoings += cost;
-        } else {
-            pending_outgoings += cost;
-        }
-    }
-
-    // Surplus & Allowances (accounting for active Savings Plan percentage)
+    // Surplus & Allowances (accounting for active Savings Plan percentage & Yearly Bills Reserve)
     let savings_plan_row = sqlx::query(
         r#"
         SELECT id, savingspercentage
@@ -423,13 +629,16 @@ pub async fn calculate_spog_as_of(
         None => (None, 0),
     };
     let savings_plan_cost = incoming_total * (savings_percentage as f64 / 100.0);
-    let surplus = (incoming_total - outgoing_total - savings_plan_cost).max(Pence::ZERO);
+    let (surplus, baseline, bills_only_baseline) = compute_spog_surplus_and_baselines(
+        incoming_total,
+        outgoing_total,
+        bills_cost,
+        yearly_bills_reserve,
+        savings_plan_cost,
+    );
     let max_per_day = surplus.checked_div_days(days_between_paydays as i64);
     let max_per_week = max_per_day * 7i64;
     let max_per_month = surplus;
-
-    let baseline = surplus + outgoing_total;
-    let bills_only_baseline = surplus + bills_cost;
 
     // Fetch active Savings Plan priority items for Payday transfers overview
     let mut savings_plan_items = Vec::new();
@@ -584,54 +793,13 @@ pub async fn calculate_spog_as_of(
             None => (Pence::ZERO, None),
         };
 
-        // Fetch outgoings for this account due in this cycle
-        let outgoings = sqlx::query(
-            r#"
-            SELECT name, cost, outgoingday
-            FROM outgoing
-            WHERE account_id = $1
-              AND (archived IS NULL OR archived = false)
-              AND (paused IS NULL OR paused = false)
-              AND (hiddenfromtotal IS NULL OR hiddenfromtotal = false)
-              AND (outgoingmonth IS NULL OR outgoingmonth = 0 OR (outgoingmonth = $2 AND (COALESCE(yearinterval, 1) <= 1 OR ($3 >= COALESCE(startingyear, $3) AND ($3 - COALESCE(startingyear, $3)) % COALESCE(yearinterval, 1) = 0))))
-            "#,
-        )
-        .bind(acc_id)
-        .bind(current_month)
-        .bind(current_year)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-
-        let mut already_paid = Pence::ZERO;
-        let mut pending = Pence::ZERO;
-        let mut latest_due_day: Option<i32> = None;
-        let mut latest_due_date: Option<chrono::NaiveDate> = None;
-        let mut latest_outgoing_name: Option<String> = None;
-
-        for out in outgoings {
-            let cost = Pence::from_pounds_f32(out.get::<f32, _>("cost"));
-            let out_day: i32 = out.get("outgoingday");
-            let out_name: String = out.get("name");
-
-            let eff_day = crate::anchoring::get_effective_outgoing_day(out_day, today) as i32;
-            let act_date = crate::anchoring::get_actual_outgoing_date(
-                out_day,
-                current_year,
-                current_month as u32,
-            );
-
-            if eff_day <= today_day {
-                already_paid += cost;
-                if latest_due_day.map_or(true, |d| eff_day >= d) {
-                    latest_due_day = Some(eff_day);
-                    latest_due_date = Some(act_date);
-                    latest_outgoing_name = Some(out_name);
-                }
-            } else {
-                pending += cost;
-            }
-        }
+        // Resolve outgoings for this account in the active pay cycle (same source as Card 1)
+        let acc_cycle = compute_account_cycle_outgoings(&user_outgoings, acc_id, today, nominal_payday);
+        let already_paid = acc_cycle.already_paid;
+        let pending = acc_cycle.pending;
+        let latest_due_day = acc_cycle.latest_due_day;
+        let latest_due_date = acc_cycle.latest_due_date;
+        let latest_outgoing_name = acc_cycle.latest_outgoing_name;
 
         let adjusted_available = match acc_type.to_uppercase().as_str() {
             "SHORT_TERM_SAVINGS" | "LONG_TERM_SAVINGS" | "SAVINGS" | "PENSION" => latest_balance,
@@ -1040,80 +1208,21 @@ pub async fn calculate_spog_as_of(
 
     let is_payday_today = today == cycle_start || today == cycle_end;
 
-    // Check yearly bills autosave to add to payday transfers count & total
-    let yearly_account_row = sqlx::query(
-        "SELECT yearly_bills_account_id FROM user_access WHERE (userid = $1 OR username = $1) LIMIT 1"
-    )
-    .bind(&user_id)
-    .fetch_optional(pool)
-    .await?;
-
     let mut payday_transfers_count = savings_plan_items.len();
     let mut payday_transfers_total: Pence = savings_plan_items.iter().map(|i| i.monthly_amount).sum();
 
-    if let Some(Some(yearly_acc_id)) = yearly_account_row.map(|r| r.get::<Option<i64>, _>("yearly_bills_account_id")) {
-        let dest_bal: f32 = if let Some(cutoff) = as_of_epoch_end {
-            sqlx::query_scalar(
-                "SELECT COALESCE(value, 0.0)::real FROM balance WHERE account_id = $1 AND (archived IS NULL OR archived = false) AND (CASE WHEN timestamp > 100000000000 THEN timestamp / 1000 ELSE timestamp END) <= $2 ORDER BY (CASE WHEN timestamp > 100000000000 THEN timestamp / 1000 ELSE timestamp END) DESC, id DESC LIMIT 1"
-            )
-            .bind(yearly_acc_id)
-            .bind(cutoff)
-            .fetch_optional(pool)
-            .await?
-            .unwrap_or(0.0)
-        } else {
-            sqlx::query_scalar(
-                "SELECT COALESCE(value, 0.0)::real FROM balance WHERE account_id = $1 AND (archived IS NULL OR archived = false) ORDER BY timestamp DESC LIMIT 1"
-            )
-            .bind(yearly_acc_id)
-            .fetch_optional(pool)
-            .await?
-            .unwrap_or(0.0)
-        };
-
-        let outgoings = sqlx::query_as::<_, Outgoing>(
-            r#"
-            SELECT 
-                o.id, o.name, o.cost, o.outgoingday as outgoing_day, 
-                o.outgoingmonth as outgoing_month, o.yearinterval as year_interval, 
-                o.startingyear as starting_year, o.bill, o.rent, o.hiddenfromtotal as hidden_from_total,
-                o.paused, COALESCE(o.pause_reason, o.pausereason) as pause_reason,
-                COALESCE(o.paused_at, o.pausedat) as paused_at,
-                COALESCE(o.user_id, o.userid, o."userId") as user_id,
-                o.account_id,
-                a.name as account_name,
-                a.type as account_type,
-                o.archived
-            FROM outgoing o
-            LEFT JOIN account a ON o.account_id = a.id
-            WHERE COALESCE(o.user_id, o.userid, o."userId") = $1
-              AND (o.archived IS NULL OR o.archived = false)
-              AND (o.paused IS NULL OR o.paused = false)
-              AND (o.outgoingmonth IS NOT NULL AND o.outgoingmonth > 0)
-            ORDER BY o.outgoingmonth ASC, o.outgoingday ASC
-            "#,
-        )
-        .bind(&user_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-
-        let calc = crate::models::calculate_yearly_bills_monthly_saving(
-            cycle_end,
-            nominal_payday,
-            &outgoings,
-            dest_bal,
-        );
-
-        if calc.monthly_saving > 0.0 {
-            payday_transfers_count += 1;
-            payday_transfers_total += Pence::from_pounds_f32(calc.monthly_saving);
-        }
+    if yearly_bills_reserve.is_positive() {
+        payday_transfers_count += 1;
+        payday_transfers_total += yearly_bills_reserve;
     }
 
     Ok(SpogMetrics {
         incoming_total,
         outgoing_total,
+        yearly_bills_reserve,
+        yearly_bills_reserve_account,
+        yearly_bills_reserve_tooltip,
+        yearly_bills_count,
         surplus,
         baseline,
         bills_only_baseline,
@@ -1926,6 +2035,9 @@ mod tests {
                 actual_spent: Pence(5000),
                 remaining: Pence(15000),
                 account_name: None,
+                is_grouped_sub_pot: false,
+                grouped_categories: vec![],
+                breakdown_tooltip: None,
             },
             SpogSpendingSectionDto {
                 heading: "Fuel".to_string(),
@@ -1933,6 +2045,9 @@ mod tests {
                 actual_spent: Pence(0),
                 remaining: Pence(9050),
                 account_name: None,
+                is_grouped_sub_pot: false,
+                grouped_categories: vec![],
+                breakdown_tooltip: None,
             },
         ];
         let planned_sections_total: Pence = sections.iter().map(|s| s.planned_amount).sum();
@@ -1995,5 +2110,203 @@ mod tests {
         assert_eq!(sections.len(), 4);
         assert_eq!(sections[1].planned_amount, Pence(3333));
         assert_eq!(sections[3].planned_amount, Pence::ZERO);
+    }
+
+    fn make_spog_test_outgoing(
+        id: i64,
+        name: &str,
+        cost: f32,
+        day: i32,
+        month: Option<i32>,
+        account_id: Option<i64>,
+        bill: bool,
+        rent: bool,
+    ) -> Outgoing {
+        Outgoing {
+            id,
+            name: name.to_string(),
+            cost,
+            outgoing_day: day,
+            outgoing_month: month,
+            year_interval: Some(1),
+            starting_year: Some(2026),
+            bill: Some(bill),
+            rent: Some(rent),
+            hidden_from_total: Some(false),
+            paused: Some(false),
+            pause_reason: None,
+            paused_at: None,
+            user_id: "jason".to_string(),
+            account_id,
+            account_name: None,
+            account_type: None,
+            archived: Some(false),
+        }
+    }
+
+    #[test]
+    fn test_payday_cycle_outgoings_mark_future_cycle_bills_as_pending_not_paid() {
+        // Reproduces jason@urawizard.com on payday Monday 2026-11-30 (nominal payday 31, cycle Nov 30 -> Dec 31):
+        // Every recurring outgoing on days 2..28 + December yearly bills must be PENDING, NOT PAID!
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let outgoings = vec![
+            make_spog_test_outgoing(1, "House Loan", 246.64, 2, None, Some(10), true, true),
+            make_spog_test_outgoing(2, "Council Tax", 149.00, 8, None, Some(20), true, false),
+            make_spog_test_outgoing(3, "Zen Internet", 39.00, 27, None, Some(10), true, false),
+            make_spog_test_outgoing(4, "Car Insurance", 961.61, 29, Some(12), Some(20), true, false),
+            make_spog_test_outgoing(5, "Nov Yearly", 80.00, 15, Some(11), Some(10), true, false),
+        ];
+
+        let summary = compute_cycle_outgoings_summary(&outgoings, today, 31);
+        assert_eq!(summary.completed_outgoings, Pence::ZERO);
+        assert_eq!(summary.pending_outgoings, Pence::from_pounds_f64(1396.25));
+        assert_eq!(summary.outgoing_total, Pence::from_pounds_f64(1396.25));
+        assert_eq!(summary.rent_cost, Pence::from_pounds_f64(246.64));
+
+        // Account 10 (First Direct): 246.64 + 39.00 = 285.64 pending, 0 paid
+        let acc10 = compute_account_cycle_outgoings(&outgoings, 10, today, 31);
+        assert_eq!(acc10.already_paid, Pence::ZERO);
+        assert_eq!(acc10.pending, Pence::from_pounds_f64(285.64));
+        assert_eq!(acc10.latest_due_date, None);
+
+        // Account 20 (Natwest): 149.00 + 961.61 = 1110.61 pending, 0 paid
+        let acc20 = compute_account_cycle_outgoings(&outgoings, 20, today, 31);
+        assert_eq!(acc20.already_paid, Pence::ZERO);
+        assert_eq!(acc20.pending, Pence::from_pounds_f64(1110.61));
+
+        // Mid-cycle on 2026-12-10: House Loan (Dec 2) & Council Tax (Dec 8) are paid; Zen (Dec 29) & Car Insurance (Dec 29) pending!
+        let dec_10 = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let mid_summary = compute_cycle_outgoings_summary(&outgoings, dec_10, 31);
+        assert_eq!(mid_summary.completed_outgoings, Pence::from_pounds_f64(395.64));
+        assert_eq!(mid_summary.pending_outgoings, Pence::from_pounds_f64(1000.61));
+
+        let mid_acc10 = compute_account_cycle_outgoings(&outgoings, 10, dec_10, 31);
+        assert_eq!(mid_acc10.already_paid, Pence::from_pounds_f64(246.64));
+        assert_eq!(mid_acc10.pending, Pence::from_pounds_f64(39.00));
+        assert_eq!(
+            mid_acc10.latest_due_date,
+            Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap())
+        );
+    }
+
+    #[test]
+    fn test_spog_surplus_and_baseline_deduct_yearly_bills_reserve_without_inflating_pending() {
+        let income = Pence::from_pounds_f64(2642.83);
+        let direct_outgoings = Pence::from_pounds_f64(708.84);
+        let bills_cost = Pence::from_pounds_f64(500.00);
+        let yearly_bills_reserve = Pence::from_pounds_f64(135.00);
+        let savings_cost = income * 0.50; // 1321.42
+
+        let (surplus, baseline, bills_only_baseline) = compute_spog_surplus_and_baselines(
+            income,
+            direct_outgoings,
+            bills_cost,
+            yearly_bills_reserve,
+            savings_cost,
+        );
+
+        // Surplus aligns 1:1 with Savings Plan breadline: 2642.83 - 708.84 - 135.00 - 1321.42 = 477.57
+        assert_eq!(surplus, Pence::from_pounds_f64(477.57));
+        // Baseline = surplus + direct_outgoings + yearly_bills_reserve == income - savings_cost
+        assert_eq!(baseline, income - savings_cost);
+        assert_eq!(bills_only_baseline, surplus + bills_cost + yearly_bills_reserve);
+    }
+
+    #[test]
+    fn test_build_spog_spending_sections_groups_shared_accounts_into_visual_sub_pots_without_double_deducting() {
+        // Mirrors real user spending plan:
+        // - Monzo (id 1): Food £279.82 + Vape £100.00 = £379.82, actual spend £2.10 -> £377.72 / £379.82
+        // - Lloyds Premium Bonds OUT (id 2): Fuel £110 + Transport £125 + Campsite £50 = £285, spend £0 -> £285 / £285
+        // - Revolut 🧿 (id 3): Fun £60 -> single normal row (NOT grouped)
+        let json = r#"[
+            {"heading":"Food","amount":279.82,"accountId":1},
+            {"heading":"Fuel","amount":110.00,"accountId":2},
+            {"heading":"Transport","amount":125.00,"accountId":2},
+            {"heading":"Campsite","amount":50.00,"accountId":2},
+            {"heading":"Fun","amount":60.00,"accountId":3},
+            {"heading":"Vape","amount":100.00,"accountId":1}
+        ]"#;
+
+        let make_acc = |id: i64, name: &str| SpogAccountStatusDto {
+            id,
+            name: name.to_string(),
+            nickname: None,
+            account_type: "DEBIT".to_string(),
+            latest_balance: Pence::ZERO,
+            latest_balance_timestamp: None,
+            time_ago: String::new(),
+            already_paid: Pence::ZERO,
+            pending: Pence::ZERO,
+            adjusted_available: Pence::ZERO,
+            limit: Pence::ZERO,
+            interest_rate: None,
+            freshness_status: String::new(),
+            freshness_message: String::new(),
+        };
+        let statuses = vec![
+            make_acc(1, "Monzo"),
+            make_acc(2, "Lloyds Premium Bonds OUT"),
+            make_acc(3, "Revolut 🧿"),
+        ];
+
+        let mut balance_map: std::collections::HashMap<i64, Vec<(i64, f32)>> =
+            std::collections::HashMap::new();
+        // Monzo spent £2.10 in cycle [1000, 5000]
+        balance_map.insert(1, vec![(900, 500.00), (2000, 497.90)]);
+        balance_map.insert(2, vec![(900, 285.00)]);
+        balance_map.insert(3, vec![(900, 60.00)]);
+
+        let sections = build_spog_spending_sections(
+            Some(json),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &statuses,
+            &balance_map,
+            1000,
+            5000,
+            31,
+            31,
+        );
+
+        // 6 categories collapse to 3 rows in first-appearance order: Monzo, Lloyds, Fun
+        assert_eq!(sections.len(), 3);
+
+        // Row 0: Monzo -> (Food, Vape)
+        assert!(sections[0].is_grouped_sub_pot);
+        assert_eq!(sections[0].heading, "Monzo");
+        assert_eq!(sections[0].grouped_categories, vec!["Food", "Vape"]);
+        assert_eq!(sections[0].grouped_categories_label(), "Food, Vape");
+        assert_eq!(sections[0].planned_amount, Pence::from_pounds_f64(379.82));
+        assert_eq!(sections[0].actual_spent, Pence::from_pounds_f64(2.10));
+        assert_eq!(sections[0].remaining, Pence::from_pounds_f64(377.72));
+
+        // Row 1: Lloyds Premium Bonds OUT -> (Fuel, Transport, Campsite)
+        assert!(sections[1].is_grouped_sub_pot);
+        assert_eq!(sections[1].heading, "Lloyds Premium Bonds OUT");
+        assert_eq!(
+            sections[1].grouped_categories,
+            vec!["Fuel", "Transport", "Campsite"]
+        );
+        assert_eq!(sections[1].grouped_categories_label(), "Fuel, Transport, Campsite");
+        assert_eq!(sections[1].planned_amount, Pence::from_pounds_f64(285.00));
+        assert_eq!(sections[1].actual_spent, Pence::ZERO);
+        assert_eq!(sections[1].remaining, Pence::from_pounds_f64(285.00));
+
+        // Row 2: Fun (Revolut 🧿) — single category stays ungrouped!
+        assert!(!sections[2].is_grouped_sub_pot);
+        assert_eq!(sections[2].heading, "Fun");
+        assert_eq!(sections[2].account_name.as_deref(), Some("Revolut 🧿"));
+        assert_eq!(sections[2].planned_amount, Pence::from_pounds_f64(60.00));
+        assert_eq!(sections[2].remaining, Pence::from_pounds_f64(60.00));
+
+        // Totals remain exact with ZERO double-deduction of £2.10!
+        let planned_total: Pence = sections.iter().map(|s| s.planned_amount).sum();
+        let remaining_total: Pence = sections.iter().map(|s| s.remaining).sum();
+        assert_eq!(planned_total, Pence::from_pounds_f64(724.82));
+        assert_eq!(remaining_total, Pence::from_pounds_f64(722.72));
     }
 }
