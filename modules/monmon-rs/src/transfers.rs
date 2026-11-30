@@ -4,16 +4,35 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{Html, IntoResponse, Json, Response},
 };
-use chrono::{Datelike, Local, NaiveDate};
+use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 
 use crate::anchoring::{find_last_payday_date, find_next_payday_date};
-use crate::models::{calculate_yearly_bills_monthly_saving, Outgoing};
+use crate::models::calculate_yearly_bills_monthly_saving;
 use crate::spog::resolve_user_id;
 use crate::AppState;
+
+/// Resolves `(primary_payday_date, previous_payday_date, is_payday_today)` for `/transfers`.
+/// When today itself IS an actual payday, the primary ("next") window is TODAY and the
+/// previous ("last") window is the prior payday — matching `transfers.html`'s `• Today` badge
+/// and keeping Yearly Bills Reserve aligned with `/savingsPlan` and `/spog`.
+pub fn resolve_transfer_window_paydays(
+    today: NaiveDate,
+    nominal_payday: i32,
+) -> (NaiveDate, NaiveDate, bool) {
+    let nominal = nominal_payday.max(1);
+    let last_on_or_before = find_last_payday_date(today, nominal);
+    if today == last_on_or_before {
+        let prev_payday = find_last_payday_date(today - chrono::Duration::days(1), nominal);
+        (today, prev_payday, true)
+    } else {
+        let next_payday = find_next_payday_date(today, nominal);
+        (next_payday, last_on_or_before, false)
+    }
+}
 
 #[derive(Debug, Deserialize)]
 pub struct TransfersQuery {
@@ -537,6 +556,7 @@ pub struct PaydayWindowDto {
     pub total_credit: f32,
     pub total_credit_formatted: String,
     pub outgoings_funding_plan: Vec<OutgoingsFundingStepDto>,
+    pub cycle_yearly_bills_coverage: crate::models::CycleYearlyBillsCoverage,
     pub outgoings_items: Vec<PaydayTransferItemDto>,
     pub pot_items: Vec<PaydayTransferItemDto>,
     pub savings_items: Vec<PaydayTransferItemDto>,
@@ -629,9 +649,10 @@ pub async fn calculate_payday_window(
     };
 
     // 2. Outgoings Cover Transfers (Segregated at the top)
-    // Accounts with active outgoings (other than the primary salary source account)
-    let next_cycle_payday = find_next_payday_date(payday_date + chrono::Duration::days(1), nominal_payday);
-
+    // Recurring monthly outgoings funded from monthly salary (matching /savingsPlan and /spog).
+    // Cycle-due yearly bills are evaluated against their assigned outgoing accounts below
+    // via `cycle_yearly_bills_coverage` (with shortfall alerts if any account is underfunded)
+    // rather than deducted a second time from monthly salary.
     let outgoing_acc_rows = sqlx::query(
         r#"
         SELECT
@@ -649,6 +670,8 @@ pub async fn calculate_payday_window(
         WHERE (o.userid = $1 OR o.user_id = $1)
           AND (o.archived IS NULL OR o.archived = false)
           AND (o.paused IS NULL OR o.paused = false)
+          AND (o.hiddenfromtotal IS NULL OR o.hiddenfromtotal = false)
+          AND (o.outgoingmonth IS NULL OR o.outgoingmonth = 0)
           AND (a.archived IS NULL OR a.archived = false)
         ORDER BY a.name ASC, o.outgoingday ASC, o.id ASC
         "#,
@@ -670,7 +693,6 @@ pub async fn calculate_payday_window(
 
     let mut account_groups: BTreeMap<i64, AccountOutgoingGroup> = BTreeMap::new();
     let mut direct_outgoings_items: Vec<DirectOutgoingItemDto> = Vec::new();
-    let mut covered_outgoing_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
 
     for r in outgoing_acc_rows {
         let acc_id: i64 = r.get("account_id");
@@ -679,33 +701,14 @@ pub async fn calculate_payday_window(
             None => false,
         };
 
-        let outgoing_month: Option<i32> = r.get("outgoing_month");
         let outgoing_day: i32 = r.get("outgoing_day");
         let cost: f32 = r.get("outgoing_cost");
         let outgoing_name: String = r.get("outgoing_name");
         let outgoing_id: i64 = r.get("outgoing_id");
 
-        let is_due = if let Some(m) = outgoing_month {
-            if m > 0 {
-                let due_year = if m < payday_date.month() as i32 {
-                    payday_date.year() + 1
-                } else {
-                    payday_date.year()
-                };
-                let due_date = crate::anchoring::get_actual_outgoing_date(outgoing_day, due_year, m as u32);
-                due_date >= payday_date && due_date < next_cycle_payday
-            } else {
-                true
-            }
-        } else {
-            true
-        };
-
-        if !is_due || cost < 0.005 {
+        if cost < 0.005 {
             continue;
         }
-
-        covered_outgoing_ids.insert(outgoing_id);
 
         if is_source_acc {
             direct_outgoings_items.push(DirectOutgoingItemDto {
@@ -877,9 +880,27 @@ pub async fn calculate_payday_window(
 
     let mut savings_items = Vec::new();
 
-    // 4. Yearly Outgoings Autosave / Sinking Fund Reserve (MonMon Calculated)
+    // 4. Yearly Outgoings Autosave / Sinking Fund Reserve (MonMon Calculated) & Cycle Yearly Coverage
+    let all_user_outgoings = crate::db::list_outgoings(pool, resolved_uid)
+        .await
+        .unwrap_or_default();
+    let cycle_yearly_bills_coverage = crate::db::load_cycle_yearly_bills_coverage(
+        pool,
+        &all_user_outgoings,
+        payday_date,
+        nominal_payday,
+        None,
+    )
+    .await;
+
     let yearly_account_row = sqlx::query(
-        "SELECT yearly_bills_account_id FROM user_access WHERE (userid = $1 OR user_id = $1 OR username = $1 OR email = $1) LIMIT 1"
+        r#"
+        SELECT yearly_bills_account_id
+        FROM user_access
+        WHERE userid = $1 OR user_id = $1 OR username = $1 OR email = $1
+        ORDER BY CASE WHEN yearly_bills_account_id IS NOT NULL THEN 0 ELSE 1 END, id ASC
+        LIMIT 1
+        "#,
     )
     .bind(resolved_uid)
     .fetch_optional(pool)
@@ -887,11 +908,11 @@ pub async fn calculate_payday_window(
 
     let yearly_acc_id: Option<i64> = yearly_account_row.and_then(|r| r.get("yearly_bills_account_id"));
 
-    let (dest_id, dest_name, dest_type, dest_bal) = if let Some(target_acc_id) = yearly_acc_id {
+    if let Some(target_acc_id) = yearly_acc_id {
         let target_acc_row = sqlx::query(
             r#"
             SELECT a.name, a.type,
-                   COALESCE((SELECT value FROM balance b WHERE b.account_id = a.id AND (b.archived IS NULL OR b.archived = false) ORDER BY b.timestamp DESC LIMIT 1), 0.0)::real AS bal
+                   COALESCE((SELECT value FROM balance b WHERE b.account_id = a.id AND (b.archived IS NULL OR b.archived = false) ORDER BY b.timestamp DESC, b.id DESC LIMIT 1), 0.0)::real AS bal
             FROM account a
             WHERE a.id = $1
             "#,
@@ -900,7 +921,7 @@ pub async fn calculate_payday_window(
         .fetch_optional(pool)
         .await?;
 
-        if let Some(ar) = target_acc_row {
+        let (dest_id, dest_name, dest_type, dest_bal) = if let Some(ar) = target_acc_row {
             (
                 Some(target_acc_id),
                 ar.get::<String, _>("name"),
@@ -909,97 +930,65 @@ pub async fn calculate_payday_window(
             )
         } else {
             (None, "Yearly Bills Reserve".to_string(), "SAVINGS".to_string(), 0.0f32)
-        }
-    } else {
-        (None, "Yearly Bills Reserve".to_string(), "SAVINGS".to_string(), 0.0f32)
-    };
-
-    let outgoings = sqlx::query_as::<_, Outgoing>(
-        r#"
-        SELECT 
-            o.id, o.name, o.cost, o.outgoingday as outgoing_day, 
-            o.outgoingmonth as outgoing_month, o.yearinterval as year_interval, 
-            o.startingyear as starting_year, o.bill, o.rent, o.hiddenfromtotal as hidden_from_total,
-            o.paused, COALESCE(o.pause_reason, o.pausereason) as pause_reason,
-            COALESCE(o.paused_at, o.pausedat) as paused_at,
-            COALESCE(o.user_id, o.userid, o."userId") as user_id,
-            o.account_id,
-            a.name as account_name,
-            a.type as account_type,
-            o.archived
-        FROM outgoing o
-        LEFT JOIN account a ON o.account_id = a.id
-        WHERE COALESCE(o.user_id, o.userid, o."userId") = $1
-          AND (o.archived IS NULL OR o.archived = false)
-          AND (o.paused IS NULL OR o.paused = false)
-          AND (o.outgoingmonth IS NOT NULL AND o.outgoingmonth > 0)
-        ORDER BY o.outgoingmonth ASC, o.outgoingday ASC
-        "#,
-    )
-    .bind(resolved_uid)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let calc = calculate_yearly_bills_monthly_saving(
-        payday_date,
-        nominal_payday,
-        &outgoings
-            .into_iter()
-            .filter(|o| !covered_outgoing_ids.contains(&o.id))
-            .collect::<Vec<_>>(),
-        dest_bal,
-    );
-
-    if calc.monthly_saving >= 0.005 {
-        let breakdown_items: Vec<YearlyBillBreakdownItem> = calc
-            .breakdown
-            .into_iter()
-            .map(|b| YearlyBillBreakdownItem {
-                name: b.name,
-                cost: b.total_cost,
-                cost_formatted: format!("{:.2}", b.total_cost),
-                due_date: b.due_date,
-                monthly_saving: b.monthly_saving,
-                monthly_saving_formatted: format!("{:.2}", b.monthly_saving),
-            })
-            .collect();
-
-        let desc = format!(
-            "Monthly Sinking Fund Reserve for {} upcoming annual bills (£{:.2} total cost)",
-            calc.upcoming_count, calc.total_upcoming_cost
-        );
-
-        let is_self_transfer = match (source_acc_id, dest_id) {
-            (Some(s), Some(d)) if s == d => true,
-            _ => source_acc_name == dest_name,
         };
 
-        if !is_self_transfer {
-            savings_items.push(PaydayTransferItemDto {
-                id: "yearly_bills_autosave".to_string(),
-                priority: 0, // Priority 0 for annual bill safety
-                title: "Yearly Bills Reserve (MonMon Calculated)".to_string(),
-                category: "YEARLY_BILLS_AUTOSAVE".to_string(),
-                source_account_id: source_acc_id,
-                source_account_name: source_acc_name.clone(),
-                destination_account_id: dest_id,
-                destination_account_name: dest_name,
-                destination_account_type: dest_type,
-                amount: calc.monthly_saving,
-                amount_formatted: format!("{:.2}", calc.monthly_saving),
-                target_amount: Some(calc.total_upcoming_cost),
-                target_amount_formatted: Some(format!("{:.2}", calc.total_upcoming_cost)),
-                current_destination_balance: Some(dest_bal),
-                current_destination_balance_formatted: Some(format!("{:.2}", dest_bal)),
-                progress_pct: if calc.total_upcoming_cost > 0.0 {
-                    Some(((dest_bal / calc.total_upcoming_cost) * 100.0).clamp(0.0, 100.0).round() as i32)
-                } else {
-                    None
-                },
-                description: desc,
-                breakdown: breakdown_items,
-            });
+        let calc = calculate_yearly_bills_monthly_saving(
+            payday_date,
+            nominal_payday,
+            &all_user_outgoings,
+            dest_bal,
+        );
+
+        if calc.monthly_saving >= 0.005 {
+            let breakdown_items: Vec<YearlyBillBreakdownItem> = calc
+                .breakdown
+                .into_iter()
+                .map(|b| YearlyBillBreakdownItem {
+                    name: b.name,
+                    cost: b.total_cost,
+                    cost_formatted: format!("{:.2}", b.total_cost),
+                    due_date: b.due_date,
+                    monthly_saving: b.monthly_saving,
+                    monthly_saving_formatted: format!("{:.2}", b.monthly_saving),
+                })
+                .collect();
+
+            let desc = format!(
+                "Monthly Sinking Fund Reserve for {} upcoming annual bills (£{:.2} total cost)",
+                calc.upcoming_count, calc.total_upcoming_cost
+            );
+
+            let is_self_transfer = match (source_acc_id, dest_id) {
+                (Some(s), Some(d)) if s == d => true,
+                _ => source_acc_name == dest_name,
+            };
+
+            if !is_self_transfer {
+                savings_items.push(PaydayTransferItemDto {
+                    id: "yearly_bills_autosave".to_string(),
+                    priority: 0, // Priority 0 for annual bill safety
+                    title: "Yearly Bills Reserve (MonMon Calculated)".to_string(),
+                    category: "YEARLY_BILLS_AUTOSAVE".to_string(),
+                    source_account_id: source_acc_id,
+                    source_account_name: source_acc_name.clone(),
+                    destination_account_id: dest_id,
+                    destination_account_name: dest_name,
+                    destination_account_type: dest_type,
+                    amount: calc.monthly_saving,
+                    amount_formatted: format!("{:.2}", calc.monthly_saving),
+                    target_amount: Some(calc.total_upcoming_cost),
+                    target_amount_formatted: Some(format!("{:.2}", calc.total_upcoming_cost)),
+                    current_destination_balance: Some(dest_bal),
+                    current_destination_balance_formatted: Some(format!("{:.2}", dest_bal)),
+                    progress_pct: if calc.total_upcoming_cost > 0.0 {
+                        Some(((dest_bal / calc.total_upcoming_cost) * 100.0).clamp(0.0, 100.0).round() as i32)
+                    } else {
+                        None
+                    },
+                    description: desc,
+                    breakdown: breakdown_items,
+                });
+            }
         }
     }
 
@@ -1012,7 +1001,7 @@ pub async fn calculate_payday_window(
         FROM savings_plan
         WHERE (userid = $1 OR user_id = $1)
           AND (archived IS NULL OR archived = false)
-        ORDER BY id DESC
+        ORDER BY createdat DESC NULLS LAST, id DESC
         LIMIT 1
         "#,
     )
@@ -1524,6 +1513,7 @@ pub async fn calculate_payday_window(
         total_credit,
         total_credit_formatted: format!("{:.2}", total_credit),
         outgoings_funding_plan,
+        cycle_yearly_bills_coverage,
         outgoings_items,
         pot_items,
         savings_items,
@@ -1561,10 +1551,8 @@ pub async fn get_transfers_page(
 
     let nominal_payday = incoming_payday.max(1);
 
-    let last_payday_date = find_last_payday_date(today, nominal_payday);
-    let next_payday_date = find_next_payday_date(today, nominal_payday);
-
-    let is_payday_today = today == last_payday_date || today == next_payday_date;
+    let (next_payday_date, last_payday_date, is_payday_today) =
+        resolve_transfer_window_paydays(today, nominal_payday);
 
     let next_window = calculate_payday_window(
         &state.pool,
@@ -1633,10 +1621,8 @@ pub async fn get_transfers_api(
 
     let nominal_payday = incoming_payday.max(1);
 
-    let last_payday_date = find_last_payday_date(today, nominal_payday);
-    let next_payday_date = find_next_payday_date(today, nominal_payday);
-
-    let is_payday_today = today == last_payday_date || today == next_payday_date;
+    let (next_payday_date, last_payday_date, is_payday_today) =
+        resolve_transfer_window_paydays(today, nominal_payday);
 
     let next_window = calculate_payday_window(
         &state.pool,
@@ -2566,6 +2552,7 @@ mod tests {
             total_credit: 0.0,
             total_credit_formatted: "0.00".to_string(),
             outgoings_funding_plan: vec![],
+            cycle_yearly_bills_coverage: Default::default(),
             outgoings_items: vec![],
             pot_items: pot_items.clone(),
             savings_items: vec![],
@@ -2594,5 +2581,80 @@ mod tests {
         assert!(html.contains("Remaining Living Allowance (Monthly Pot)"));
         assert!(html.contains("£18.86"));
         assert!(!html.contains("£278.86"));
+    }
+
+    #[test]
+    fn test_resolve_transfer_window_paydays_uses_today_as_next_window_on_payday() {
+        // On payday Monday 2026-11-30 (nominal payday 31):
+        // Primary window ("next") must be TODAY (2026-11-30), and "last" must be prior payday (2026-10-30)!
+        let nov_30 = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let (next_pd, last_pd, is_today) = resolve_transfer_window_paydays(nov_30, 31);
+        assert!(is_today);
+        assert_eq!(next_pd, nov_30);
+        assert_eq!(last_pd, NaiveDate::from_ymd_opt(2026, 10, 30).unwrap());
+
+        // Day after payday (2026-12-01): next is 2026-12-31, last is 2026-11-30
+        let dec_1 = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let (next_pd2, last_pd2, is_today2) = resolve_transfer_window_paydays(dec_1, 31);
+        assert!(!is_today2);
+        assert_eq!(next_pd2, NaiveDate::from_ymd_opt(2026, 12, 31).unwrap());
+        assert_eq!(last_pd2, nov_30);
+    }
+
+    #[test]
+    fn test_snap_to_monthly_pot_balances_transfer_window_with_zero_savings_shortfall() {
+        // Reproduces jason@urawizard.com:
+        // Income = £3,294.20, recurring monthly outgoings = £663.98, Yearly Bills Reserve = £80.47,
+        // Monthly Pot spending plan budget = £724.82.
+        let income = 3294.20f32;
+        let recurring_outgoings = 663.98f32;
+        let yearly_reserve = 80.47f32;
+        let pot_budget = 724.82f32;
+
+        let max_surplus = crate::savings_plan::compute_max_surplus_after_reserve(
+            income,
+            recurring_outgoings,
+            yearly_reserve,
+        );
+        let plan = crate::savings_plan::SavingsPlanDto {
+            id: 1,
+            user_id: "jason".into(),
+            name: "Monthly Savings Plan".into(),
+            savings_percentage: 0,
+            incoming_total: income,
+            outgoing_total: recurring_outgoings,
+            yearly_bills_reserve: yearly_reserve,
+            yearly_bills_reserve_account: Some("Overdraft yearly bills".into()),
+            yearly_bills_reserve_tooltip: None,
+            yearly_bills_count: 4,
+            cycle_yearly_bills_coverage: Default::default(),
+            target_amount: 0.0,
+            total_allocated: 0.0,
+            unallocated_amount: 0.0,
+            max_surplus,
+            items: vec![],
+            previous_plans: vec![],
+        };
+
+        let snapped_pct = plan.snap_percent_for_budget(pot_budget);
+        let savings_allocated = ((snapped_pct as f32 / 100.0) * income * 100.0).round() / 100.0;
+        let breadline = (((max_surplus - savings_allocated).max(0.0)) * 100.0).round() / 100.0;
+
+        assert!(
+            breadline >= pot_budget,
+            "breadline £{} must be >= pot_budget £{}",
+            breadline,
+            pot_budget
+        );
+
+        let total_commitments =
+            ((recurring_outgoings + yearly_reserve + savings_allocated + breadline) * 100.0).round()
+                / 100.0;
+        assert!(
+            total_commitments <= income + 0.01,
+            "Snapped transfer commitments £{} must not exceed monthly income £{}",
+            total_commitments,
+            income
+        );
     }
 }

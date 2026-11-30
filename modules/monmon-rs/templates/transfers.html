@@ -461,6 +461,38 @@
 
         <!-- ================= NEXT PAYDAY TAB PANEL ================= -->
         <div id="panel-next" style="display: {% if selected_tab == "next" %}block{% else %}none{% endif %};">
+            {% if next_window.cycle_yearly_bills_coverage.has_shortfall() %}
+            <div id="transfers-next-yearly-shortfall-alert"
+                 role="alert"
+                 style="background: linear-gradient(135deg, rgba(239, 68, 68, 0.16) 0%, rgba(245, 158, 11, 0.14) 100%); border: 2px solid #ef4444; border-left: 6px solid #dc2626; border-radius: 12px; padding: 1rem 1.25rem; margin-bottom: 1.25rem;">
+                <div style="font-weight: 800; font-size: 1rem; color: #f87171;">
+                    <i class="fas fa-exclamation-triangle" style="margin-right: 6px;"></i>
+                    Yearly Bill Funding Shortfall: £{{ next_window.cycle_yearly_bills_coverage.total_shortfall_formatted() }}
+                </div>
+                <div style="font-size: 0.84rem; color: var(--text-main); margin-top: 4px; line-height: 1.45;">
+                    Yearly bills due in this cycle are not auto-deducted from your monthly salary transfers, but these outgoing accounts need topping up:
+                </div>
+                <ul style="margin: 8px 0 0 1.1rem; padding: 0; font-size: 0.84rem; color: var(--text-main); line-height: 1.55;">
+                    {% for item in next_window.cycle_yearly_bills_coverage.shortfall_items %}
+                    <li>
+                        <b>{{ item.name }}</b> (£{{ item.cost_formatted() }}, due {{ item.due_date }}) —
+                        <b>{{ item.account_label() }}</b> has £{{ item.available_formatted() }}
+                        <span style="color: #f87171; font-weight: 800;">(short £{{ item.shortfall_formatted() }})</span>
+                    </li>
+                    {% endfor %}
+                </ul>
+            </div>
+            {% else if next_window.cycle_yearly_bills_coverage.is_fully_covered() %}
+            <div id="transfers-next-yearly-covered-note"
+                 style="margin-bottom: 1rem; padding: 9px 14px; border-radius: 8px; background: rgba(16, 185, 129, 0.1); border-left: 4px solid #10b981; font-size: 0.84rem; color: var(--text-main); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;"
+                 title="{{ next_window.cycle_yearly_bills_coverage.format_tooltip() }}">
+                <span>
+                    <i class="fas fa-check-circle" style="color: #10b981; margin-right: 6px;"></i>
+                    <b>£{{ next_window.cycle_yearly_bills_coverage.total_cost_formatted() }}</b> in cycle yearly bills ({{ next_window.cycle_yearly_bills_coverage.bills_count }} bill{% if next_window.cycle_yearly_bills_coverage.bills_count != 1 %}s{% endif %}) already covered by outgoing account balances — excluded from salary transfers.
+                </span>
+                <a href="/myOutgoings?tab=yearly" style="font-size: 0.78rem; color: #10b981; font-weight: 700; text-decoration: none;">View Yearly Bills &rarr;</a>
+            </div>
+            {% endif %}
             <!-- At a Glance KPIs -->
             <div class="kpi-grid">
                 <div class="kpi-box">
@@ -1126,6 +1158,32 @@
 
         <!-- ================= LAST PAYDAY TAB PANEL ================= -->
         <div id="panel-last" style="display: {% if selected_tab == "last" %}block{% else %}none{% endif %};">
+            {% if last_window.cycle_yearly_bills_coverage.has_shortfall() %}
+            <div id="transfers-last-yearly-shortfall-alert"
+                 role="alert"
+                 style="background: linear-gradient(135deg, rgba(239, 68, 68, 0.16) 0%, rgba(245, 158, 11, 0.14) 100%); border: 2px solid #ef4444; border-left: 6px solid #dc2626; border-radius: 12px; padding: 1rem 1.25rem; margin-bottom: 1.25rem;">
+                <div style="font-weight: 800; font-size: 1rem; color: #f87171;">
+                    <i class="fas fa-exclamation-triangle" style="margin-right: 6px;"></i>
+                    Yearly Bill Funding Shortfall: £{{ last_window.cycle_yearly_bills_coverage.total_shortfall_formatted() }}
+                </div>
+                <ul style="margin: 8px 0 0 1.1rem; padding: 0; font-size: 0.84rem; color: var(--text-main); line-height: 1.55;">
+                    {% for item in last_window.cycle_yearly_bills_coverage.shortfall_items %}
+                    <li>
+                        <b>{{ item.name }}</b> (£{{ item.cost_formatted() }}, due {{ item.due_date }}) —
+                        <b>{{ item.account_label() }}</b> has £{{ item.available_formatted() }}
+                        <span style="color: #f87171; font-weight: 800;">(short £{{ item.shortfall_formatted() }})</span>
+                    </li>
+                    {% endfor %}
+                </ul>
+            </div>
+            {% else if last_window.cycle_yearly_bills_coverage.is_fully_covered() %}
+            <div id="transfers-last-yearly-covered-note"
+                 style="margin-bottom: 1rem; padding: 9px 14px; border-radius: 8px; background: rgba(16, 185, 129, 0.1); border-left: 4px solid #10b981; font-size: 0.84rem; color: var(--text-main);"
+                 title="{{ last_window.cycle_yearly_bills_coverage.format_tooltip() }}">
+                <i class="fas fa-check-circle" style="color: #10b981; margin-right: 6px;"></i>
+                <b>£{{ last_window.cycle_yearly_bills_coverage.total_cost_formatted() }}</b> in cycle yearly bills ({{ last_window.cycle_yearly_bills_coverage.bills_count }} bill{% if last_window.cycle_yearly_bills_coverage.bills_count != 1 %}s{% endif %}) covered by outgoing account balances.
+            </div>
+            {% endif %}
             <!-- At a Glance KPIs -->
             <div class="kpi-grid">
                 <div class="kpi-box">

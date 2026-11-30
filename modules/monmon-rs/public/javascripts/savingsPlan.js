@@ -562,7 +562,7 @@
             var targetPot = Math.max(0, maxSurplus - potBudget);
             var targetPercent = 0;
             if (incomingTotal > 0) {
-                targetPercent = Math.round((targetPot / incomingTotal) * 100);
+                targetPercent = Math.floor((targetPot / incomingTotal) * 100);
             }
             targetPercent = Math.max(0, Math.min(maxPercent, targetPercent));
 

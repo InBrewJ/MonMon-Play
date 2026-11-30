@@ -109,7 +109,7 @@ impl SavingsPlanDto {
             return 0;
         }
         let target_pot = (self.max_surplus - budget).max(0.0);
-        let pct = ((target_pot / self.incoming_total) * 100.0).round() as i32;
+        let pct = ((target_pot / self.incoming_total) * 100.0).floor() as i32;
         0.max(self.max_percent().min(pct))
     }
 }
@@ -1989,6 +1989,12 @@ mod tests {
 
         // If pot budget is £0: target pot = 2000 => (2000/3000)*100 = 66% (max_percent)
         assert_eq!(plan.snap_percent_for_budget(0.0), 66);
+
+        // Floor guarantee: when target_pot / incoming has fractional part >= 0.5%, snap must
+        // floor (never round up) so breadline_month >= budget and /transfers never overshoots income!
+        // target_pot = 2000 - 320 = 1680; 1680 / 3000 = 56.0% -> 56%
+        // target_pot = 2000 - 332 = 1668; 1668 / 3000 = 55.6% -> must floor to 55% (breadline £350 >= £332), NOT 56% (breadline £320 < £332)!
+        assert_eq!(plan.snap_percent_for_budget(332.0), 55);
     }
 
     #[test]
