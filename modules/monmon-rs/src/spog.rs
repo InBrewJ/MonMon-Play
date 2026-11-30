@@ -68,6 +68,7 @@ pub struct SpogMetrics {
     pub yearly_bills_reserve_account: Option<String>,
     pub yearly_bills_reserve_tooltip: Option<String>,
     pub yearly_bills_count: usize,
+    pub cycle_yearly_bills_coverage: crate::models::CycleYearlyBillsCoverage,
     pub surplus: Pence,
     pub baseline: Pence,
     pub bills_only_baseline: Pence,
@@ -391,7 +392,11 @@ fn build_spog_spending_sections(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CycleOutgoingsSummary {
+    /// Recurring monthly outgoings deducted from monthly salary budget (excludes yearly bills,
+    /// which are evaluated against their outgoing accounts via `CycleYearlyBillsCoverage`).
     pub outgoing_total: Pence,
+    /// Total cost of yearly bills due in this pay cycle (informational / reflected in Pending).
+    pub cycle_yearly_total: Pence,
     pub bills_cost: Pence,
     pub rent_cost: Pence,
     pub completed_outgoings: Pence,
@@ -413,6 +418,7 @@ pub fn compute_cycle_outgoings_summary(
     nominal_payday: i32,
 ) -> CycleOutgoingsSummary {
     let mut outgoing_total = Pence::ZERO;
+    let mut cycle_yearly_total = Pence::ZERO;
     let mut bills_cost = Pence::ZERO;
     let mut rent_cost = Pence::ZERO;
     let mut completed_outgoings = Pence::ZERO;
@@ -437,12 +443,16 @@ pub fn compute_cycle_outgoings_summary(
         };
 
         let cost = Pence::from_pounds_f32(o.cost);
-        outgoing_total += cost;
-        if o.bill.unwrap_or(false) {
-            bills_cost += cost;
-        }
-        if o.rent.unwrap_or(false) {
-            rent_cost += cost;
+        if o.is_yearly() {
+            cycle_yearly_total += cost;
+        } else {
+            outgoing_total += cost;
+            if o.bill.unwrap_or(false) {
+                bills_cost += cost;
+            }
+            if o.rent.unwrap_or(false) {
+                rent_cost += cost;
+            }
         }
         if due_date <= today {
             completed_outgoings += cost;
@@ -453,6 +463,7 @@ pub fn compute_cycle_outgoings_summary(
 
     CycleOutgoingsSummary {
         outgoing_total,
+        cycle_yearly_total,
         bills_cost,
         rent_cost,
         completed_outgoings,
@@ -582,6 +593,17 @@ pub async fn calculate_spog_as_of(
     let rent_cost = cycle_outgoings.rent_cost;
     let completed_outgoings = cycle_outgoings.completed_outgoings;
     let pending_outgoings = cycle_outgoings.pending_outgoings;
+
+    // Check cycle-due yearly bills against their assigned outgoing account balances (alert on shortfall,
+    // never auto-deduct from monthly salary / Living Allowance)
+    let cycle_yearly_bills_coverage = crate::db::load_cycle_yearly_bills_coverage(
+        pool,
+        &user_outgoings,
+        today,
+        nominal_payday,
+        as_of_epoch_end,
+    )
+    .await;
 
     // Yearly Bills Reserve (MonMon Calculated sinking fund — kept separate from direct outgoings/pending,
     // deducted from surplus so SPOG MAX/day stays 1:1 aligned with Savings Plan Breadline)
@@ -1223,6 +1245,7 @@ pub async fn calculate_spog_as_of(
         yearly_bills_reserve_account,
         yearly_bills_reserve_tooltip,
         yearly_bills_count,
+        cycle_yearly_bills_coverage,
         surplus,
         baseline,
         bills_only_baseline,
@@ -2159,8 +2182,12 @@ mod tests {
 
         let summary = compute_cycle_outgoings_summary(&outgoings, today, 31);
         assert_eq!(summary.completed_outgoings, Pence::ZERO);
+        // Pending includes BOTH recurring monthly + cycle yearly bills (246.64 + 149 + 39 + 961.61 = 1396.25)
         assert_eq!(summary.pending_outgoings, Pence::from_pounds_f64(1396.25));
-        assert_eq!(summary.outgoing_total, Pence::from_pounds_f64(1396.25));
+        // Budget outgoing_total is strictly recurring monthly outgoings (246.64 + 149 + 39 = 434.64)
+        // so December yearly bills never zero out monthly Living Allowance!
+        assert_eq!(summary.outgoing_total, Pence::from_pounds_f64(434.64));
+        assert_eq!(summary.cycle_yearly_total, Pence::from_pounds_f64(961.61));
         assert_eq!(summary.rent_cost, Pence::from_pounds_f64(246.64));
 
         // Account 10 (First Direct): 246.64 + 39.00 = 285.64 pending, 0 paid

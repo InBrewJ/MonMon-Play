@@ -27,6 +27,46 @@
         </div>
     </div>
 
+    {% if plan.cycle_yearly_bills_coverage.has_shortfall() %}
+    <div id="yearly-bills-shortfall-alert"
+         role="alert"
+         style="background: linear-gradient(135deg, rgba(239, 68, 68, 0.16) 0%, rgba(245, 158, 11, 0.14) 100%); border: 2px solid #ef4444; border-left: 6px solid #dc2626; border-radius: 10px; padding: 1rem 1.25rem; margin-bottom: 1.25rem; box-shadow: 0 4px 16px rgba(239, 68, 68, 0.18);">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 10px;">
+            <div style="display: flex; align-items: flex-start; gap: 12px; flex: 1; min-width: 240px;">
+                <div style="width: 40px; height: 40px; border-radius: 50%; background: #dc2626; color: #fff; display: flex; align-items: center; justify-content: center; font-size: 1.15rem; flex-shrink: 0;">
+                    <i class="fas fa-exclamation-triangle"></i>
+                </div>
+                <div>
+                    <div style="font-weight: 800; font-size: 1.05rem; color: #dc2626;">
+                        ⚠️ Yearly Bill Funding Shortfall: £{{ plan.cycle_yearly_bills_coverage.total_shortfall_formatted() }}
+                    </div>
+                    <div style="font-size: 0.85rem; color: var(--text-main); margin-top: 3px; line-height: 1.45;">
+                        One or more yearly bills due this pay cycle do not have enough balance in their assigned outgoing accounts.
+                        <strong>Not auto-deducted from your monthly Living Allowance</strong> — top up these accounts or review transfers:
+                    </div>
+                    <ul style="margin: 8px 0 0 1.1rem; padding: 0; font-size: 0.84rem; color: var(--text-main); line-height: 1.55;">
+                        {% for item in plan.cycle_yearly_bills_coverage.shortfall_items %}
+                        <li>
+                            <b>{{ item.name }}</b> (£{{ item.cost_formatted() }}, due {{ item.due_date }}) —
+                            <b>{{ item.account_label() }}</b> has £{{ item.available_formatted() }}
+                            <span style="color: #dc2626; font-weight: 800;">(short £{{ item.shortfall_formatted() }})</span>
+                        </li>
+                        {% endfor %}
+                    </ul>
+                </div>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <a href="/transfers" class="w3-button w3-round w3-small" style="background: #dc2626; color: #fff; font-weight: 700; text-decoration: none;">
+                    <i class="fas fa-exchange-alt"></i> Open Transfers
+                </a>
+                <a href="/myOutgoings?tab=yearly" class="w3-button w3-round w3-small" style="background: var(--card-bg); border: 1px solid #ef4444; color: #dc2626; font-weight: 700; text-decoration: none;">
+                    <i class="fas fa-calendar-alt"></i> Yearly Bills
+                </a>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+
     <!-- Mobile Navigation Pills for Swipable Cards -->
     <div class="deck-nav" id="savings-plan-nav" role="tablist" aria-label="Savings Plan Sections">
         <button type="button" class="deck-nav-pill active" data-target="savings-plan-{{ plan.id }}" role="tab" aria-selected="true">
@@ -237,6 +277,20 @@
                     </span>
                     <a href="/myOutgoings?tab=yearly" style="font-size: 0.78rem; color: #6366f1; font-weight: 700; text-decoration: none; white-space: nowrap;">
                         View Yearly Bills &rarr;
+                    </a>
+                </div>
+                {% endif %}
+
+                {% if plan.cycle_yearly_bills_coverage.is_fully_covered() %}
+                <div id="yearly-bills-covered-notice"
+                     style="margin-top: 0.55rem; padding: 7px 12px; border-radius: 6px; background: rgba(16, 185, 129, 0.09); border-left: 3px solid #10b981; font-size: 0.81rem; color: var(--text-main); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;"
+                     title="{{ plan.cycle_yearly_bills_coverage.format_tooltip() }}">
+                    <span>
+                        <i class="fas fa-check-circle" style="color: #10b981; margin-right: 6px;"></i>
+                        <b>£{{ plan.cycle_yearly_bills_coverage.total_cost_formatted() }}</b> in cycle yearly bills ({{ plan.cycle_yearly_bills_coverage.bills_count }} bill{% if plan.cycle_yearly_bills_coverage.bills_count != 1 %}s{% endif %}) covered by outgoing account balances — not deducted from this month's salary.
+                    </span>
+                    <a href="/myOutgoings?tab=yearly" style="font-size: 0.77rem; color: #10b981; font-weight: 700; text-decoration: none; white-space: nowrap;">
+                        Breakdown &rarr;
                     </a>
                 </div>
                 {% endif %}

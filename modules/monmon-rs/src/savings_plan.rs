@@ -57,6 +57,7 @@ pub struct SavingsPlanDto {
     pub yearly_bills_reserve_account: Option<String>,
     pub yearly_bills_reserve_tooltip: Option<String>,
     pub yearly_bills_count: usize,
+    pub cycle_yearly_bills_coverage: crate::models::CycleYearlyBillsCoverage,
     pub target_amount: f32,
     pub total_allocated: f32,
     pub unallocated_amount: f32,
@@ -614,7 +615,18 @@ pub async fn get_or_create_active_plan(pool: &PgPool, user_id: &str) -> Result<S
     let outgoings = crate::db::list_outgoings(pool, &resolved).await.unwrap_or_default();
     let today = chrono::Local::now().date_naive();
     let nominal_payday = get_user_nominal_payday(pool, &resolved).await;
-    let outgoing_total = crate::models::total_effective_outgoings_in_cycle(&outgoings, today, nominal_payday);
+    // Monthly income budget deducts recurring monthly outgoings + Yearly Bills Reserve.
+    // Cycle-due yearly bills are checked against their outgoing accounts (and alerted if short)
+    // rather than automatically deducted from a single month's salary.
+    let outgoing_total = crate::models::total_monthly_recurring_outgoings(&outgoings);
+    let cycle_yearly_bills_coverage = crate::db::load_cycle_yearly_bills_coverage(
+        pool,
+        &outgoings,
+        today,
+        nominal_payday,
+        None,
+    )
+    .await;
     let yearly_reserve_info = crate::db::load_user_yearly_bills_reserve(
         pool,
         &resolved,
@@ -678,6 +690,7 @@ pub async fn get_or_create_active_plan(pool: &PgPool, user_id: &str) -> Result<S
         yearly_bills_reserve_account,
         yearly_bills_reserve_tooltip,
         yearly_bills_count,
+        cycle_yearly_bills_coverage,
         target_amount: (target_amount * 100.0).round() / 100.0,
         total_allocated: (total_allocated * 100.0).round() / 100.0,
         unallocated_amount: (unallocated_amount * 100.0).round() / 100.0,
@@ -1956,6 +1969,7 @@ mod tests {
             yearly_bills_reserve_account: None,
             yearly_bills_reserve_tooltip: None,
             yearly_bills_count: 0,
+            cycle_yearly_bills_coverage: Default::default(),
             target_amount: 300.0,
             total_allocated: 300.0,
             unallocated_amount: 0.0,
@@ -2018,6 +2032,7 @@ mod tests {
             yearly_bills_reserve_account: Some("Yearly Bills Pot".into()),
             yearly_bills_reserve_tooltip: Some("• Insurance: £200.00/mo".into()),
             yearly_bills_count: 1,
+            cycle_yearly_bills_coverage: Default::default(),
             target_amount: 1500.0,
             total_allocated: 1500.0,
             unallocated_amount: 0.0,

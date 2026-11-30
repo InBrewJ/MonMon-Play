@@ -1045,6 +1045,101 @@ pub async fn load_user_yearly_bills_reserve(
     })
 }
 
+pub async fn load_cycle_yearly_bills_coverage(
+    pool: &PgPool,
+    outgoings: &[Outgoing],
+    today: chrono::NaiveDate,
+    nominal_payday: i32,
+    as_of_epoch_end: Option<i64>,
+) -> crate::models::CycleYearlyBillsCoverage {
+    let mut account_ids: Vec<i64> = Vec::new();
+    let mut paid_pairs: Vec<(i64, chrono::NaiveDate)> = Vec::new();
+
+    for o in outgoings {
+        if !o.is_yearly()
+            || o.paused.unwrap_or(false)
+            || o.archived.unwrap_or(false)
+            || o.hidden_from_total.unwrap_or(false)
+        {
+            continue;
+        }
+        if let Some(due_date) = crate::anchoring::resolve_outgoing_date_in_cycle(
+            o.outgoing_day,
+            o.outgoing_month,
+            o.year_interval,
+            o.starting_year,
+            today,
+            nominal_payday,
+        ) {
+            if let Some(aid) = o.account_id {
+                if !account_ids.contains(&aid) {
+                    account_ids.push(aid);
+                }
+                if due_date <= today && !paid_pairs.contains(&(aid, due_date)) {
+                    paid_pairs.push((aid, due_date));
+                }
+            }
+        }
+    }
+
+    let mut account_balances: std::collections::HashMap<i64, f32> = std::collections::HashMap::new();
+    for aid in &account_ids {
+        let bal: f32 = if let Some(cutoff) = as_of_epoch_end {
+            sqlx::query_scalar(
+                "SELECT COALESCE(value, 0.0)::real FROM balance WHERE account_id = $1 AND (archived IS NULL OR archived = false) AND (CASE WHEN timestamp > 100000000000 THEN timestamp / 1000 ELSE timestamp END) <= $2 ORDER BY (CASE WHEN timestamp > 100000000000 THEN timestamp / 1000 ELSE timestamp END) DESC, id DESC LIMIT 1",
+            )
+            .bind(aid)
+            .bind(cutoff)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0.0)
+        } else {
+            sqlx::query_scalar(
+                "SELECT COALESCE(value, 0.0)::real FROM balance WHERE account_id = $1 AND (archived IS NULL OR archived = false) ORDER BY timestamp DESC, id DESC LIMIT 1",
+            )
+            .bind(aid)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0.0)
+        };
+        account_balances.insert(*aid, bal);
+    }
+
+    let mut pre_due_balances: std::collections::HashMap<(i64, chrono::NaiveDate), f32> =
+        std::collections::HashMap::new();
+    for (aid, due_date) in paid_pairs {
+        let due_start_sec = due_date
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp();
+        if let Some(pre_bal) = sqlx::query_scalar::<_, f32>(
+            "SELECT COALESCE(value, 0.0)::real FROM balance WHERE account_id = $1 AND (archived IS NULL OR archived = false) AND (CASE WHEN timestamp > 100000000000 THEN timestamp / 1000 ELSE timestamp END) < $2 ORDER BY (CASE WHEN timestamp > 100000000000 THEN timestamp / 1000 ELSE timestamp END) DESC, id DESC LIMIT 1",
+        )
+        .bind(aid)
+        .bind(due_start_sec)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        {
+            pre_due_balances.insert((aid, due_date), pre_bal);
+        }
+    }
+
+    crate::models::evaluate_cycle_yearly_bills_coverage(
+        outgoings,
+        today,
+        nominal_payday,
+        &account_balances,
+        &pre_due_balances,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

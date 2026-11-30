@@ -93,8 +93,11 @@
             }
         }
 
-        // Initial target pot
-        var currentPercent = slider ? parseInt(slider.value, 10) : 0;
+        // Initial target pot (use true saved percentage from hidden input so clamped slider never misstates initial breadline)
+        var currentPercent = sliderTargetInput
+            ? parseInt(sliderTargetInput.value, 10)
+            : (slider ? parseInt(slider.value, 10) : 0);
+        if (isNaN(currentPercent)) currentPercent = 0;
         var currentTargetPot = (currentPercent / 100) * incomingTotal;
 
         // Render the Segmented Pot Bar and Legend

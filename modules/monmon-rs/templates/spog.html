@@ -25,6 +25,46 @@
         </button>
     </div>
 
+    {% if metrics.cycle_yearly_bills_coverage.has_shortfall() %}
+    <div id="spog-yearly-bills-shortfall-alert"
+         role="alert"
+         style="background: linear-gradient(135deg, rgba(239, 68, 68, 0.16) 0%, rgba(245, 158, 11, 0.14) 100%); border: 2px solid #ef4444; border-left: 6px solid #dc2626; border-radius: 12px; padding: 1rem 1.25rem; margin-bottom: 1.25rem; box-shadow: 0 4px 16px rgba(239, 68, 68, 0.2);">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px;">
+            <div style="display: flex; align-items: flex-start; gap: 12px; flex: 1; min-width: 240px;">
+                <div style="width: 42px; height: 42px; border-radius: 50%; background: #dc2626; color: #ffffff; display: flex; align-items: center; justify-content: center; font-size: 1.2rem; flex-shrink: 0; box-shadow: 0 2px 10px rgba(220, 38, 38, 0.4);">
+                    <i class="fas fa-exclamation-triangle"></i>
+                </div>
+                <div>
+                    <div style="font-weight: 800; font-size: 1.05rem; color: #dc2626;">
+                        ⚠️ Yearly Bill Funding Shortfall: £{{ metrics.cycle_yearly_bills_coverage.total_shortfall_formatted() }}
+                    </div>
+                    <div style="font-size: 0.85rem; color: var(--text-main); margin-top: 3px; line-height: 1.45;">
+                        Yearly bills due this pay cycle exceed the current balance in their outgoing accounts.
+                        <strong>Not auto-deducted from your daily/monthly MAX allowance</strong> — please fund these accounts:
+                    </div>
+                    <ul style="margin: 8px 0 0 1.1rem; padding: 0; font-size: 0.84rem; color: var(--text-main); line-height: 1.55;">
+                        {% for item in metrics.cycle_yearly_bills_coverage.shortfall_items %}
+                        <li>
+                            <b>{{ item.name }}</b> (£{{ item.cost_formatted() }}, due {{ item.due_date }}) —
+                            <b>{{ item.account_label() }}</b> has £{{ item.available_formatted() }}
+                            <span style="color: #dc2626; font-weight: 800;">(short £{{ item.shortfall_formatted() }})</span>
+                        </li>
+                        {% endfor %}
+                    </ul>
+                </div>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <a href="/transfers" class="w3-button w3-round" style="background: #dc2626; color: #ffffff; font-weight: 700; padding: 8px 14px; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;">
+                    <i class="fas fa-exchange-alt"></i> Open Transfers
+                </a>
+                <a href="/myOutgoings?tab=yearly" class="w3-button w3-round" style="background: var(--card-bg); border: 1px solid #ef4444; color: #dc2626; font-weight: 700; padding: 8px 14px; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;">
+                    <i class="fas fa-calendar-alt"></i> Yearly Bills
+                </a>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+
     {% if metrics.is_payday_today %}
     <div class="payday-alert-banner" style="background: linear-gradient(135deg, rgba(16, 185, 129, 0.15) 0%, rgba(99, 102, 241, 0.15) 100%); border: 1px solid rgba(16, 185, 129, 0.4); border-radius: 12px; padding: 1rem 1.25rem; margin-bottom: 1.25rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; box-shadow: 0 4px 15px -2px rgba(16, 185, 129, 0.2);">
         <div style="display: flex; align-items: center; gap: 12px;">
@@ -114,6 +154,19 @@
                         </span>
                         <a href="/myOutgoings?tab=yearly" style="font-size: 0.76rem; color: #6366f1; font-weight: 700; text-decoration: none;">
                             {{ metrics.yearly_bills_count }} bill{% if metrics.yearly_bills_count != 1 %}s{% endif %} &rarr;
+                        </a>
+                    </div>
+                    {% endif %}
+                    {% if metrics.cycle_yearly_bills_coverage.is_fully_covered() %}
+                    <div id="spog-yearly-bills-covered-note"
+                         style="margin-top: 0.5rem; padding: 6px 10px; border-radius: 6px; background: rgba(16, 185, 129, 0.09); border-left: 3px solid #10b981; font-size: 0.79rem; color: var(--text-main); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;"
+                         title="{{ metrics.cycle_yearly_bills_coverage.format_tooltip() }}">
+                        <span>
+                            <i class="fas fa-check-circle" style="color: #10b981; margin-right: 4px;"></i>
+                            <b>£{{ metrics.cycle_yearly_bills_coverage.total_cost_formatted() }}</b> cycle yearly bills covered by outgoing accounts
+                        </span>
+                        <a href="/myOutgoings?tab=yearly" style="font-size: 0.75rem; color: #10b981; font-weight: 700; text-decoration: none;">
+                            {{ metrics.cycle_yearly_bills_coverage.bills_count }} bill{% if metrics.cycle_yearly_bills_coverage.bills_count != 1 %}s{% endif %} &rarr;
                         </a>
                     </div>
                     {% endif %}

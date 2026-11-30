@@ -197,29 +197,218 @@ impl Outgoing {
     }
 }
 
-pub fn total_effective_outgoings_in_cycle(
-    outgoings: &[Outgoing],
-    as_of: chrono::NaiveDate,
-    nominal_payday: i32,
-) -> f32 {
-    outgoings
+/// Sums active recurring monthly outgoings (excluding yearly/multi-year outgoings,
+/// which are funded via outgoing account balances / Yearly Bills Reserve rather than
+/// deducted directly out of a single month's salary).
+pub fn total_monthly_recurring_outgoings(outgoings: &[Outgoing]) -> f32 {
+    let sum: f32 = outgoings
         .iter()
         .filter(|o| {
             !o.paused.unwrap_or(false)
                 && !o.archived.unwrap_or(false)
                 && !o.hidden_from_total.unwrap_or(false)
-                && crate::anchoring::resolve_outgoing_date_in_cycle(
-                    o.outgoing_day,
-                    o.outgoing_month,
-                    o.year_interval,
-                    o.starting_year,
-                    as_of,
-                    nominal_payday,
-                )
-                .is_some()
+                && !o.is_yearly()
         })
         .map(|o| o.cost)
-        .sum()
+        .sum();
+    (sum * 100.0).round() / 100.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CycleYearlyBillCoverageItem {
+    pub name: String,
+    pub cost: f32,
+    pub due_date: String,
+    pub account_id: Option<i64>,
+    pub account_name: Option<String>,
+    pub available_before_bill: f32,
+    pub covered_amount: f32,
+    pub shortfall: f32,
+    pub already_paid: bool,
+}
+
+impl CycleYearlyBillCoverageItem {
+    pub fn cost_formatted(&self) -> String {
+        format!("{:.2}", self.cost)
+    }
+    pub fn available_formatted(&self) -> String {
+        format!("{:.2}", self.available_before_bill)
+    }
+    pub fn shortfall_formatted(&self) -> String {
+        format!("{:.2}", self.shortfall)
+    }
+    pub fn account_label(&self) -> String {
+        self.account_name
+            .clone()
+            .unwrap_or_else(|| "No account assigned".to_string())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CycleYearlyBillsCoverage {
+    pub total_cost: f32,
+    pub total_covered: f32,
+    pub total_shortfall: f32,
+    pub bills_count: usize,
+    pub shortfall_items: Vec<CycleYearlyBillCoverageItem>,
+    pub all_items: Vec<CycleYearlyBillCoverageItem>,
+}
+
+impl CycleYearlyBillsCoverage {
+    pub fn has_shortfall(&self) -> bool {
+        self.total_shortfall >= 0.005
+    }
+    pub fn is_fully_covered(&self) -> bool {
+        self.bills_count > 0 && !self.has_shortfall()
+    }
+    pub fn total_cost_formatted(&self) -> String {
+        format!("{:.2}", self.total_cost)
+    }
+    pub fn total_shortfall_formatted(&self) -> String {
+        format!("{:.2}", self.total_shortfall)
+    }
+    pub fn format_tooltip(&self) -> String {
+        if self.all_items.is_empty() {
+            return "No yearly bills due in this pay cycle.".to_string();
+        }
+        self.all_items
+            .iter()
+            .map(|it| {
+                if it.shortfall >= 0.005 {
+                    format!(
+                        "• {} (£{:.2}, due {}, {}): £{:.2} available — £{:.2} shortfall",
+                        it.name,
+                        it.cost,
+                        it.due_date,
+                        it.account_label(),
+                        it.available_before_bill,
+                        it.shortfall
+                    )
+                } else {
+                    format!(
+                        "• {} (£{:.2}, due {}, {}): Covered",
+                        it.name,
+                        it.cost,
+                        it.due_date,
+                        it.account_label()
+                    )
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// Evaluates whether each yearly bill due in the active pay cycle has sufficient funds in its
+/// assigned outgoing account.
+/// - Pending bills (`due_date > today`) draw down chronologically from the account's current balance.
+/// - Already-paid bills (`due_date <= today`) check the account's balance just before `due_date`
+///   (if available) so paying a yearly bill does not trigger a false post-payment alert.
+/// - Any shortfall is reported for alerting rather than automatically deducted from monthly salary.
+pub fn evaluate_cycle_yearly_bills_coverage(
+    outgoings: &[Outgoing],
+    today: NaiveDate,
+    nominal_payday: i32,
+    account_balances: &std::collections::HashMap<i64, f32>,
+    pre_due_balances: &std::collections::HashMap<(i64, NaiveDate), f32>,
+) -> CycleYearlyBillsCoverage {
+    let mut due_yearly: Vec<(NaiveDate, &Outgoing)> = Vec::new();
+    for o in outgoings {
+        if !o.is_yearly()
+            || o.paused.unwrap_or(false)
+            || o.archived.unwrap_or(false)
+            || o.hidden_from_total.unwrap_or(false)
+        {
+            continue;
+        }
+        if let Some(due_date) = crate::anchoring::resolve_outgoing_date_in_cycle(
+            o.outgoing_day,
+            o.outgoing_month,
+            o.year_interval,
+            o.starting_year,
+            today,
+            nominal_payday,
+        ) {
+            due_yearly.push((due_date, o));
+        }
+    }
+
+    due_yearly.sort_by_key(|(d, o)| (*d, o.id));
+
+    let mut remaining_pending_by_acc: std::collections::HashMap<i64, f32> = account_balances
+        .iter()
+        .map(|(&aid, &bal)| (aid, bal.max(0.0)))
+        .collect();
+
+    let mut total_cost = 0.0f32;
+    let mut total_covered = 0.0f32;
+    let mut total_shortfall = 0.0f32;
+    let mut all_items = Vec::with_capacity(due_yearly.len());
+    let mut shortfall_items = Vec::new();
+
+    for (due_date, o) in due_yearly {
+        let cost = ((o.cost.max(0.0)) * 100.0).round() / 100.0;
+        let already_paid = due_date <= today;
+
+        let (available_before_bill, covered, shortfall) = match o.account_id {
+            Some(aid) => {
+                if already_paid {
+                    let avail = pre_due_balances
+                        .get(&(aid, due_date))
+                        .copied()
+                        .or_else(|| account_balances.get(&aid).copied())
+                        .unwrap_or(0.0)
+                        .max(0.0);
+                    let cov = avail.min(cost);
+                    let short = (cost - cov).max(0.0);
+                    (avail, cov, short)
+                } else {
+                    let entry = remaining_pending_by_acc.entry(aid).or_insert(0.0);
+                    let avail = (*entry).max(0.0);
+                    let cov = avail.min(cost);
+                    *entry = (avail - cov).max(0.0);
+                    let short = (cost - cov).max(0.0);
+                    (avail, cov, short)
+                }
+            }
+            None => (0.0, 0.0, cost),
+        };
+
+        let avail_r = (available_before_bill * 100.0).round() / 100.0;
+        let cov_r = (covered * 100.0).round() / 100.0;
+        let short_r = (shortfall * 100.0).round() / 100.0;
+
+        total_cost += cost;
+        total_covered += cov_r;
+        total_shortfall += short_r;
+
+        let item = CycleYearlyBillCoverageItem {
+            name: o.name.clone(),
+            cost,
+            due_date: due_date.format("%d %b").to_string(),
+            account_id: o.account_id,
+            account_name: o.account_name.clone(),
+            available_before_bill: avail_r,
+            covered_amount: cov_r,
+            shortfall: short_r,
+            already_paid,
+        };
+        if short_r >= 0.005 {
+            shortfall_items.push(item.clone());
+        }
+        all_items.push(item);
+    }
+
+    CycleYearlyBillsCoverage {
+        total_cost: (total_cost * 100.0).round() / 100.0,
+        total_covered: (total_covered * 100.0).round() / 100.0,
+        total_shortfall: (total_shortfall * 100.0).round() / 100.0,
+        bills_count: all_items.len(),
+        shortfall_items,
+        all_items,
+    }
 }
 
 /// Counts how many paydays occur strictly between `today` and `due_date`.
@@ -594,13 +783,8 @@ mod tests {
 
         let list = vec![monthly, yearly_due_june, yearly_due_dec, paused_monthly];
 
-        // In June 2026 (nominal payday 1): monthly (50) + yearly_due_june (50) = 100
-        let june_total = total_effective_outgoings_in_cycle(&list, NaiveDate::from_ymd_opt(2026, 6, 15).unwrap(), 1);
-        assert_eq!(june_total, 100.0);
-
-        // In July 2026 (nominal payday 1): only monthly (50) = 50
-        let july_total = total_effective_outgoings_in_cycle(&list, NaiveDate::from_ymd_opt(2026, 7, 15).unwrap(), 1);
-        assert_eq!(july_total, 50.0);
+        // Recurring monthly budget total strictly counts active non-yearly outgoings (50.0)
+        assert_eq!(total_monthly_recurring_outgoings(&list), 50.0);
     }
 
     #[test]
@@ -793,29 +977,92 @@ mod tests {
     }
 
     #[test]
-    fn test_total_effective_outgoings_in_cycle_includes_december_yearly_bills_on_nov_30_payday() {
+    fn test_total_monthly_recurring_outgoings_excludes_yearly_bills() {
         let mut monthly = make_test_outgoing(None, None, None);
-        monthly.cost = 100.0;
-        monthly.outgoing_day = 4;
-
+        monthly.cost = 663.98;
         let mut dec_yearly = make_test_outgoing(Some(12), Some(1), Some(2026));
-        dec_yearly.cost = 500.0;
-        dec_yearly.outgoing_day = 3;
+        dec_yearly.cost = 961.61;
+        let mut paused_monthly = make_test_outgoing(None, None, None);
+        paused_monthly.cost = 10.0;
+        paused_monthly.paused = Some(true);
 
-        let mut nov_yearly = make_test_outgoing(Some(11), Some(1), Some(2026));
-        nov_yearly.cost = 80.0;
-        nov_yearly.outgoing_day = 15;
+        let list = vec![monthly, dec_yearly, paused_monthly];
+        assert_eq!(total_monthly_recurring_outgoings(&list), 663.98);
+    }
 
-        let outgoings = vec![monthly, dec_yearly, nov_yearly];
+    #[test]
+    fn test_evaluate_cycle_yearly_bills_coverage_fully_funded_and_shortfall_alerts() {
+        let mut car_service = make_test_outgoing(Some(12), Some(1), Some(2026));
+        car_service.id = 1;
+        car_service.name = "Ciaran car service".to_string();
+        car_service.cost = 500.0;
+        car_service.outgoing_day = 3;
+        car_service.account_id = Some(10);
+        car_service.account_name = Some("Monzo".to_string());
 
-        // On Nov 30 payday (nominal 31, cycle Nov 30 -> Dec 31):
-        // monthly (100) + dec_yearly (500) = 600; nov_yearly (Nov 15) was last cycle!
+        let mut car_insurance = make_test_outgoing(Some(12), Some(1), Some(2026));
+        car_insurance.id = 2;
+        car_insurance.name = "Ciaran car insurance".to_string();
+        car_insurance.cost = 961.61;
+        car_insurance.outgoing_day = 29;
+        car_insurance.account_id = Some(20);
+        car_insurance.account_name = Some("Natwest Reward Debit".to_string());
+
+        let mut monthly = make_test_outgoing(None, None, None);
+        monthly.id = 3;
+        monthly.cost = 246.64;
+        monthly.account_id = Some(10);
+
+        let outgoings = vec![car_service, car_insurance, monthly];
         let nov_30 = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
-        assert_eq!(total_effective_outgoings_in_cycle(&outgoings, nov_30, 31), 600.0);
 
-        // On Nov 15 (cycle Oct 30 -> Nov 30):
-        // monthly (100) + nov_yearly (80) = 180; dec_yearly is next cycle!
-        let nov_15 = NaiveDate::from_ymd_opt(2026, 11, 15).unwrap();
-        assert_eq!(total_effective_outgoings_in_cycle(&outgoings, nov_15, 31), 180.0);
+        // Case 1: Both outgoing accounts have enough balance -> 0 shortfall!
+        let mut bals_ok = std::collections::HashMap::new();
+        bals_ok.insert(10, 800.0);
+        bals_ok.insert(20, 1200.0);
+        let cov_ok = evaluate_cycle_yearly_bills_coverage(
+            &outgoings,
+            nov_30,
+            31,
+            &bals_ok,
+            &std::collections::HashMap::new(),
+        );
+        assert_eq!(cov_ok.bills_count, 2);
+        assert_eq!(cov_ok.total_cost, 1461.61);
+        assert_eq!(cov_ok.total_covered, 1461.61);
+        assert_eq!(cov_ok.total_shortfall, 0.0);
+        assert!(cov_ok.is_fully_covered());
+        assert!(!cov_ok.has_shortfall());
+        assert!(cov_ok.shortfall_items.is_empty());
+
+        // Case 2: Natwest only has £400 -> £561.61 shortfall alert for Car Insurance!
+        let mut bals_short = std::collections::HashMap::new();
+        bals_short.insert(10, 800.0);
+        bals_short.insert(20, 400.0);
+        let cov_short = evaluate_cycle_yearly_bills_coverage(
+            &outgoings,
+            nov_30,
+            31,
+            &bals_short,
+            &std::collections::HashMap::new(),
+        );
+        assert!(cov_short.has_shortfall());
+        assert_eq!(cov_short.total_shortfall, 561.61);
+        assert_eq!(cov_short.shortfall_items.len(), 1);
+        assert_eq!(cov_short.shortfall_items[0].name, "Ciaran car insurance");
+        assert_eq!(cov_short.shortfall_items[0].shortfall, 561.61);
+
+        // Case 3: Mid-cycle Dec 10 after £500 car service cleared on Dec 3 (Monzo balance now £100),
+        // pre-due balance before Dec 3 was £800 -> still covered (no false post-payment alert)!
+        let dec_10 = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let dec_3 = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        let mut post_bals = std::collections::HashMap::new();
+        post_bals.insert(10, 100.0);
+        post_bals.insert(20, 1200.0);
+        let mut pre_due = std::collections::HashMap::new();
+        pre_due.insert((10, dec_3), 800.0);
+        let cov_mid = evaluate_cycle_yearly_bills_coverage(&outgoings, dec_10, 31, &post_bals, &pre_due);
+        assert!(!cov_mid.has_shortfall());
+        assert_eq!(cov_mid.total_shortfall, 0.0);
     }
 }

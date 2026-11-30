@@ -424,6 +424,7 @@ pub async fn get_monthly_pot_page(
         yearly_bills_reserve_account: None,
         yearly_bills_reserve_tooltip: None,
         yearly_bills_count: 0,
+        cycle_yearly_bills_coverage: Default::default(),
         surplus: crate::money::Pence::ZERO,
         baseline: crate::money::Pence::ZERO,
         bills_only_baseline: crate::money::Pence::ZERO,

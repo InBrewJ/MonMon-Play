@@ -1001,6 +1001,7 @@ mod tests {
             yearly_bills_reserve_account: None,
             yearly_bills_reserve_tooltip: None,
             yearly_bills_count: 0,
+            cycle_yearly_bills_coverage: Default::default(),
             surplus: Pence::from_pounds_f64(1750.0),
             baseline: Pence::from_pounds_f64(800.0),
             bills_only_baseline: Pence::from_pounds_f64(450.0),
