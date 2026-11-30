@@ -3,25 +3,31 @@
 
     var STORAGE_PREFIX = 'monmon_payday_transfer_done_';
 
+    function getCardId(windowType, itemId) {
+        if (windowType === 'next') return 'card-' + itemId;
+        return 'card-' + windowType + '-' + itemId;
+    }
+
+    function getContainerId(windowType) {
+        return 'transfer-cards-container-' + windowType;
+    }
+
     window.switchWindowTab = function (tab) {
-        var panelNext = document.getElementById('panel-next');
-        var panelLast = document.getElementById('panel-last');
-        var btnNext = document.getElementById('tab-btn-next');
-        var btnLast = document.getElementById('tab-btn-last');
-
-        if (!panelNext || !panelLast) return;
-
-        if (tab === 'next') {
-            panelNext.style.display = 'block';
-            panelLast.style.display = 'none';
-            if (btnNext) btnNext.classList.add('active');
-            if (btnLast) btnLast.classList.remove('active');
-        } else {
-            panelNext.style.display = 'none';
-            panelLast.style.display = 'block';
-            if (btnNext) btnNext.classList.remove('active');
-            if (btnLast) btnLast.classList.add('active');
+        var tabs = ['next', 'upcoming', 'last'];
+        var targetPanel = document.getElementById('panel-' + tab);
+        if (!targetPanel) {
+            tab = 'next';
         }
+
+        tabs.forEach(function (t) {
+            var panel = document.getElementById('panel-' + t);
+            var btn = document.getElementById('tab-btn-' + t);
+            if (panel) panel.style.display = (t === tab) ? 'block' : 'none';
+            if (btn) {
+                if (t === tab) btn.classList.add('active');
+                else btn.classList.remove('active');
+            }
+        });
 
         try {
             var url = new URL(window.location.href);
@@ -83,7 +89,7 @@
 
     window.toggleTransferDone = function (windowType, itemId) {
         var chk = document.getElementById('chk-' + windowType + '-' + itemId);
-        var cardId = windowType === 'next' ? 'card-' + itemId : 'card-last-' + itemId;
+        var cardId = getCardId(windowType, itemId);
         var card = document.getElementById(cardId);
         if (!chk) return;
 
@@ -121,7 +127,7 @@
             });
         } catch (e) {}
 
-        var containerId = windowType === 'next' ? 'transfer-cards-container-next' : 'transfer-cards-container-last';
+        var containerId = getContainerId(windowType);
         var container = document.getElementById(containerId);
         if (container) {
             var checkboxes = container.querySelectorAll('input[type="checkbox"][id^="chk-"]');
@@ -137,7 +143,7 @@
     };
 
     function updateCheckedSummary(windowType) {
-        var containerId = windowType === 'next' ? 'transfer-cards-container-next' : 'transfer-cards-container-last';
+        var containerId = getContainerId(windowType);
         var container = document.getElementById(containerId);
         var summaryEl = document.getElementById(windowType + '-checked-summary');
         var clearBtn = document.getElementById(windowType + '-clear-btn');
@@ -210,7 +216,7 @@
                 } catch (e) {}
                 chk.checked = isDone;
 
-                var cardId = windowType === 'next' ? 'card-' + itemId : 'card-last-' + itemId;
+                var cardId = getCardId(windowType, itemId);
                 var card = document.getElementById(cardId);
                 if (card && isDone) {
                     card.classList.add('is-done');
@@ -220,7 +226,7 @@
     }
 
     function markOfflineAllowedControls() {
-        var selectors = '#tab-btn-next, #tab-btn-last, #next-clear-btn, #last-clear-btn, .btn-clear-checks, .btn-copy-amt, .breakdown-toggle-btn, input[id^="chk-"]';
+        var selectors = '#tab-btn-next, #tab-btn-upcoming, #tab-btn-last, #next-clear-btn, #upcoming-clear-btn, #last-clear-btn, .btn-clear-checks, .btn-copy-amt, .breakdown-toggle-btn, input[id^="chk-"]';
         document.querySelectorAll(selectors).forEach(function (el) {
             if (typeof el.setAttribute === 'function' && !el.hasAttribute('data-offline-allowed')) {
                 el.setAttribute('data-offline-allowed', 'true');
@@ -234,6 +240,7 @@
         initCardClickHandlers();
         markOfflineAllowedControls();
         updateCheckedSummary('next');
+        updateCheckedSummary('upcoming');
         updateCheckedSummary('last');
     }
 

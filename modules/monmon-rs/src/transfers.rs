@@ -15,22 +15,26 @@ use crate::models::calculate_yearly_bills_monthly_saving;
 use crate::spog::resolve_user_id;
 use crate::AppState;
 
-/// Resolves `(primary_payday_date, previous_payday_date, is_payday_today)` for `/transfers`.
-/// When today itself IS an actual payday, the primary ("next") window is TODAY and the
-/// previous ("last") window is the prior payday — matching `transfers.html`'s `• Today` badge
-/// and keeping Yearly Bills Reserve aligned with `/savingsPlan` and `/spog`.
-pub fn resolve_transfer_window_paydays(
+/// Resolves `(primary_payday_date, upcoming_payday_date, previous_payday_date, is_payday_today)` for `/transfers`.
+/// When today itself IS an actual payday:
+/// - `primary` ("next" tab) is TODAY so you can execute today's transfers immediately
+/// - `upcoming` ("upcoming" tab) is NEXT month's payday so once today's transfers are done you can
+///   immediately preview & plan next payday on the same day
+/// - `previous` ("last" tab) is the prior payday
+/// On non-paydays, `upcoming` is `None` (2-tab layout: Next Payday | Last Payday).
+pub fn resolve_transfer_window_dates(
     today: NaiveDate,
     nominal_payday: i32,
-) -> (NaiveDate, NaiveDate, bool) {
+) -> (NaiveDate, Option<NaiveDate>, NaiveDate, bool) {
     let nominal = nominal_payday.max(1);
     let last_on_or_before = find_last_payday_date(today, nominal);
     if today == last_on_or_before {
+        let upcoming_payday = find_next_payday_date(today, nominal);
         let prev_payday = find_last_payday_date(today - chrono::Duration::days(1), nominal);
-        (today, prev_payday, true)
+        (today, Some(upcoming_payday), prev_payday, true)
     } else {
         let next_payday = find_next_payday_date(today, nominal);
-        (next_payday, last_on_or_before, false)
+        (next_payday, None, last_on_or_before, false)
     }
 }
 
@@ -595,6 +599,7 @@ pub struct TransfersTemplate {
     pub is_payday_today: bool,
     pub nominal_payday: i32,
     pub next_window: PaydayWindowDto,
+    pub upcoming_window: Option<PaydayWindowDto>,
     pub last_window: PaydayWindowDto,
     pub selected_tab: String,
 }
@@ -791,7 +796,10 @@ pub async fn calculate_payday_window(
     let mut pot_items = Vec::new();
     let mut direct_pot_items: Vec<DirectPotItemDto> = Vec::new();
 
-    let active_savings_plan_dto = crate::savings_plan::get_or_create_active_plan(pool, resolved_uid).await.ok();
+    let active_savings_plan_dto =
+        crate::savings_plan::get_or_create_active_plan_for_date(pool, resolved_uid, payday_date, None)
+            .await
+            .ok();
     let max_pot_allowance = active_savings_plan_dto
         .as_ref()
         .map(|p| p.breadline_month())
@@ -1551,8 +1559,8 @@ pub async fn get_transfers_page(
 
     let nominal_payday = incoming_payday.max(1);
 
-    let (next_payday_date, last_payday_date, is_payday_today) =
-        resolve_transfer_window_paydays(today, nominal_payday);
+    let (next_payday_date, upcoming_payday_date, last_payday_date, is_payday_today) =
+        resolve_transfer_window_dates(today, nominal_payday);
 
     let next_window = calculate_payday_window(
         &state.pool,
@@ -1564,6 +1572,22 @@ pub async fn get_transfers_page(
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
+    let upcoming_window = if let Some(up_date) = upcoming_payday_date {
+        Some(
+            calculate_payday_window(
+                &state.pool,
+                &resolved,
+                up_date,
+                "upcoming",
+                nominal_payday,
+            )
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
+        )
+    } else {
+        None
+    };
+
     let last_window = calculate_payday_window(
         &state.pool,
         &resolved,
@@ -1574,15 +1598,19 @@ pub async fn get_transfers_page(
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let selected_tab = query.tab.unwrap_or_else(|| {
-        "next".to_string()
-    });
+    let requested_tab = query.tab.unwrap_or_else(|| "next".to_string());
+    let selected_tab = match requested_tab.as_str() {
+        "last" => "last".to_string(),
+        "upcoming" if upcoming_window.is_some() => "upcoming".to_string(),
+        _ => "next".to_string(),
+    };
 
     let tmpl = TransfersTemplate {
         username: raw_uid.clone(),
         is_payday_today,
         nominal_payday,
         next_window,
+        upcoming_window,
         last_window,
         selected_tab,
     };
@@ -1621,8 +1649,8 @@ pub async fn get_transfers_api(
 
     let nominal_payday = incoming_payday.max(1);
 
-    let (next_payday_date, last_payday_date, is_payday_today) =
-        resolve_transfer_window_paydays(today, nominal_payday);
+    let (next_payday_date, upcoming_payday_date, last_payday_date, is_payday_today) =
+        resolve_transfer_window_dates(today, nominal_payday);
 
     let next_window = calculate_payday_window(
         &state.pool,
@@ -1633,6 +1661,22 @@ pub async fn get_transfers_api(
     )
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let upcoming_window = if let Some(up_date) = upcoming_payday_date {
+        Some(
+            calculate_payday_window(
+                &state.pool,
+                &resolved,
+                up_date,
+                "upcoming",
+                nominal_payday,
+            )
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
+        )
+    } else {
+        None
+    };
 
     let last_window = calculate_payday_window(
         &state.pool,
@@ -1649,6 +1693,7 @@ pub async fn get_transfers_api(
         "isPaydayToday": is_payday_today,
         "nominalPayday": nominal_payday,
         "nextPayday": next_window,
+        "upcomingPayday": upcoming_window,
         "lastPayday": last_window
     })))
 }
@@ -2564,7 +2609,8 @@ mod tests {
             is_payday_today: false,
             nominal_payday: 31,
             next_window: window.clone(),
-            last_window: window,
+            upcoming_window: None,
+            last_window: window.clone(),
             selected_tab: "next".to_string(),
         };
 
@@ -2581,24 +2627,39 @@ mod tests {
         assert!(html.contains("Remaining Living Allowance (Monthly Pot)"));
         assert!(html.contains("£18.86"));
         assert!(!html.contains("£278.86"));
-    }
+        assert!(!html.contains("id=\"tab-btn-upcoming\""));
 
-    #[test]
-    fn test_resolve_transfer_window_paydays_uses_today_as_next_window_on_payday() {
-        // On payday Monday 2026-11-30 (nominal payday 31):
-        // Primary window ("next") must be TODAY (2026-11-30), and "last" must be prior payday (2026-10-30)!
-        let nov_30 = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
-        let (next_pd, last_pd, is_today) = resolve_transfer_window_paydays(nov_30, 31);
-        assert!(is_today);
-        assert_eq!(next_pd, nov_30);
-        assert_eq!(last_pd, NaiveDate::from_ymd_opt(2026, 10, 30).unwrap());
-
-        // Day after payday (2026-12-01): next is 2026-12-31, last is 2026-11-30
-        let dec_1 = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
-        let (next_pd2, last_pd2, is_today2) = resolve_transfer_window_paydays(dec_1, 31);
-        assert!(!is_today2);
-        assert_eq!(next_pd2, NaiveDate::from_ymd_opt(2026, 12, 31).unwrap());
-        assert_eq!(last_pd2, nov_30);
+        // On payday itself, the 3rd "Next Payday" tab and panel render with offline-allowed controls
+        let payday_tmpl = TransfersTemplate {
+            username: "inbrewj".to_string(),
+            is_payday_today: true,
+            nominal_payday: 31,
+            next_window: window.clone(),
+            upcoming_window: Some(window.clone()),
+            last_window: window,
+            selected_tab: "upcoming".to_string(),
+        };
+        let payday_html = payday_tmpl
+            .render()
+            .expect("Payday TransfersTemplate with upcoming_window should render cleanly");
+        assert!(payday_html.contains("id=\"tab-btn-upcoming\""));
+        assert!(payday_html.contains("id=\"panel-upcoming\""));
+        assert!(payday_html.contains("/savingsPlan?for=next"));
+        assert!(payday_html.contains("id=\"next-clear-btn\""));
+        assert!(payday_html.contains("id=\"upcoming-clear-btn\""));
+        assert!(payday_html.contains("id=\"last-clear-btn\""));
+        for clear_id in ["next-clear-btn", "upcoming-clear-btn", "last-clear-btn"] {
+            let needle = format!("id=\"{}\"", clear_id);
+            let pos = payday_html
+                .find(&needle)
+                .expect("expected clear button in rendered transfers HTML");
+            let tag_end = payday_html[pos..].find('>').unwrap() + pos;
+            assert!(
+                payday_html[pos..=tag_end].contains("data-offline-allowed=\"true\""),
+                "expected {} to have data-offline-allowed=\"true\"",
+                clear_id
+            );
+        }
     }
 
     #[test]
@@ -2628,6 +2689,10 @@ mod tests {
             yearly_bills_reserve_tooltip: None,
             yearly_bills_count: 4,
             cycle_yearly_bills_coverage: Default::default(),
+            is_payday_today: false,
+            planning_for_next_payday: false,
+            today_payday_label: String::new(),
+            next_payday_label: String::new(),
             target_amount: 0.0,
             total_allocated: 0.0,
             unallocated_amount: 0.0,
@@ -2656,5 +2721,22 @@ mod tests {
             total_commitments,
             income
         );
+    }
+
+    #[test]
+    fn test_resolve_transfer_window_dates_exposes_upcoming_next_payday_tab_on_payday() {
+        let nov_30 = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let (primary, upcoming, last, is_today) = resolve_transfer_window_dates(nov_30, 31);
+        assert!(is_today);
+        assert_eq!(primary, nov_30);
+        assert_eq!(upcoming, Some(NaiveDate::from_ymd_opt(2026, 12, 31).unwrap()));
+        assert_eq!(last, NaiveDate::from_ymd_opt(2026, 10, 30).unwrap());
+
+        let dec_1 = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let (primary2, upcoming2, last2, is_today2) = resolve_transfer_window_dates(dec_1, 31);
+        assert!(!is_today2);
+        assert_eq!(primary2, NaiveDate::from_ymd_opt(2026, 12, 31).unwrap());
+        assert_eq!(upcoming2, None);
+        assert_eq!(last2, nov_30);
     }
 }

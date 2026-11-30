@@ -58,6 +58,14 @@ pub struct SavingsPlanDto {
     pub yearly_bills_reserve_tooltip: Option<String>,
     pub yearly_bills_count: usize,
     pub cycle_yearly_bills_coverage: crate::models::CycleYearlyBillsCoverage,
+    #[serde(default)]
+    pub is_payday_today: bool,
+    #[serde(default)]
+    pub planning_for_next_payday: bool,
+    #[serde(default)]
+    pub today_payday_label: String,
+    #[serde(default)]
+    pub next_payday_label: String,
     pub target_amount: f32,
     pub total_allocated: f32,
     pub unallocated_amount: f32,
@@ -73,6 +81,31 @@ pub fn compute_max_surplus_after_reserve(
 ) -> f32 {
     let raw = (incoming_total - outgoing_total - yearly_bills_reserve.max(0.0)).max(0.0);
     (raw * 100.0).round() / 100.0
+}
+
+/// Resolves the effective planning date for `/savingsPlan` on payday so users who finish
+/// today's payday transfers can immediately toggle into "Next Payday" planning mode
+/// without Yearly Bills Reserve under-counting today as an unspent funding payday.
+pub fn resolve_savings_plan_target_date(
+    today: chrono::NaiveDate,
+    nominal_payday: i32,
+    plan_for: Option<&str>,
+) -> (chrono::NaiveDate, bool, bool, String, String) {
+    let nominal = nominal_payday.max(1);
+    let cycle_start = crate::anchoring::find_last_payday_date(today, nominal);
+    let cycle_end = crate::anchoring::find_next_payday_date(today, nominal);
+    let is_payday_today = today == cycle_start;
+    let planning_for_next = is_payday_today && plan_for == Some("next");
+    let effective_date = if planning_for_next { cycle_end } else { today };
+    let today_label = cycle_start.format("%d %b").to_string();
+    let next_label = cycle_end.format("%d %b").to_string();
+    (
+        effective_date,
+        is_payday_today,
+        planning_for_next,
+        today_label,
+        next_label,
+    )
 }
 
 impl SavingsPlanDto {
@@ -134,6 +167,8 @@ impl SavingsPlanItemDto {
 pub struct SavingsPlanQuery {
     #[serde(alias = "user_id")]
     pub user_id: Option<String>,
+    #[serde(rename = "for")]
+    pub plan_for: Option<String>,
 }
 
 impl SavingsPlanQuery {
@@ -487,6 +522,15 @@ pub async fn get_user_nominal_payday(pool: &PgPool, user_id: &str) -> i32 {
 }
 
 pub async fn get_or_create_active_plan(pool: &PgPool, user_id: &str) -> Result<SavingsPlanDto, sqlx::Error> {
+    get_or_create_active_plan_for_date(pool, user_id, chrono::Local::now().date_naive(), None).await
+}
+
+pub async fn get_or_create_active_plan_for_date(
+    pool: &PgPool,
+    user_id: &str,
+    as_of_date: chrono::NaiveDate,
+    plan_for: Option<&str>,
+) -> Result<SavingsPlanDto, sqlx::Error> {
     let resolved = resolve_user_id(pool, user_id).await;
 
     let plan_row = sqlx::query(
@@ -613,8 +657,15 @@ pub async fn get_or_create_active_plan(pool: &PgPool, user_id: &str) -> Result<S
 
     let incoming_total = get_user_incoming_total(pool, &resolved).await;
     let outgoings = crate::db::list_outgoings(pool, &resolved).await.unwrap_or_default();
-    let today = chrono::Local::now().date_naive();
     let nominal_payday = get_user_nominal_payday(pool, &resolved).await;
+    let (
+        effective_date,
+        is_payday_today,
+        planning_for_next_payday,
+        today_payday_label,
+        next_payday_label,
+    ) = resolve_savings_plan_target_date(as_of_date, nominal_payday, plan_for);
+
     // Monthly income budget deducts recurring monthly outgoings + Yearly Bills Reserve.
     // Cycle-due yearly bills are checked against their outgoing accounts (and alerted if short)
     // rather than automatically deducted from a single month's salary.
@@ -622,7 +673,7 @@ pub async fn get_or_create_active_plan(pool: &PgPool, user_id: &str) -> Result<S
     let cycle_yearly_bills_coverage = crate::db::load_cycle_yearly_bills_coverage(
         pool,
         &outgoings,
-        today,
+        effective_date,
         nominal_payday,
         None,
     )
@@ -630,7 +681,7 @@ pub async fn get_or_create_active_plan(pool: &PgPool, user_id: &str) -> Result<S
     let yearly_reserve_info = crate::db::load_user_yearly_bills_reserve(
         pool,
         &resolved,
-        today,
+        effective_date,
         nominal_payday,
         &outgoings,
         None,
@@ -691,6 +742,10 @@ pub async fn get_or_create_active_plan(pool: &PgPool, user_id: &str) -> Result<S
         yearly_bills_reserve_tooltip,
         yearly_bills_count,
         cycle_yearly_bills_coverage,
+        is_payday_today,
+        planning_for_next_payday,
+        today_payday_label,
+        next_payday_label,
         target_amount: (target_amount * 100.0).round() / 100.0,
         total_allocated: (total_allocated * 100.0).round() / 100.0,
         unallocated_amount: (unallocated_amount * 100.0).round() / 100.0,
@@ -709,10 +764,15 @@ pub async fn get_savings_plan_api(
     Query(q): Query<SavingsPlanQuery>,
 ) -> Result<Json<SavingsPlanDto>, (StatusCode, String)> {
     let user_id = q.get_user_id();
-    get_or_create_active_plan(&state.pool, &user_id)
-        .await
-        .map(Json)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+    get_or_create_active_plan_for_date(
+        &state.pool,
+        &user_id,
+        chrono::Local::now().date_naive(),
+        q.plan_for.as_deref(),
+    )
+    .await
+    .map(Json)
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 pub async fn create_savings_plan_item_api(
@@ -1020,6 +1080,8 @@ pub struct FormUpdatePercentage {
     pub plan_id: Option<i64>,
     #[serde(rename = "savingsPercentage")]
     pub savings_percentage: i32,
+    #[serde(rename = "planFor")]
+    pub plan_for: Option<String>,
 }
 
 pub async fn get_active_monthly_pot(pool: &PgPool, user_id: &str) -> Option<MonthlyPotInfoDto> {
@@ -1117,9 +1179,14 @@ pub async fn get_savings_plan_page(
     Query(query): Query<SavingsPlanQuery>,
 ) -> Result<Html<String>, (StatusCode, String)> {
     let raw_uid = crate::pot::get_user_id_from_headers_or_default(&headers, query.user_id.as_deref());
-    let plan = get_or_create_active_plan(&state.pool, &raw_uid)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let plan = get_or_create_active_plan_for_date(
+        &state.pool,
+        &raw_uid,
+        chrono::Local::now().date_naive(),
+        query.plan_for.as_deref(),
+    )
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let monthly_pot = get_active_monthly_pot(&state.pool, &raw_uid).await;
 
     let accounts_rows = sqlx::query(
@@ -1306,7 +1373,7 @@ pub async fn move_up_form_handler(
     Path(id): Path<i64>,
 ) -> Result<Redirect, (StatusCode, String)> {
     let raw_uid = crate::pot::get_user_id_from_headers_or_default(&headers, None);
-    let q = SavingsPlanQuery { user_id: Some(raw_uid) };
+    let q = SavingsPlanQuery { user_id: Some(raw_uid), plan_for: None };
     let _ = move_item_up_api(State(state), Path(id), headers, Query(q)).await;
     Ok(Redirect::to(&format!("/savingsPlan#savings-item-{}", id)))
 }
@@ -1317,7 +1384,7 @@ pub async fn move_down_form_handler(
     Path(id): Path<i64>,
 ) -> Result<Redirect, (StatusCode, String)> {
     let raw_uid = crate::pot::get_user_id_from_headers_or_default(&headers, None);
-    let q = SavingsPlanQuery { user_id: Some(raw_uid) };
+    let q = SavingsPlanQuery { user_id: Some(raw_uid), plan_for: None };
     let _ = move_item_down_api(State(state), Path(id), headers, Query(q)).await;
     Ok(Redirect::to(&format!("/savingsPlan#savings-item-{}", id)))
 }
@@ -1386,7 +1453,7 @@ pub async fn toggle_lock_form_handler(
     Path(id): Path<i64>,
 ) -> Result<Redirect, (StatusCode, String)> {
     let raw_uid = crate::pot::get_user_id_from_headers_or_default(&headers, None);
-    let q = SavingsPlanQuery { user_id: Some(raw_uid) };
+    let q = SavingsPlanQuery { user_id: Some(raw_uid), plan_for: None };
     let _ = toggle_lock_api(State(state), headers, Path(id), Query(q)).await;
     Ok(Redirect::to(&format!("/savingsPlan#savings-item-{}", id)))
 }
@@ -1424,7 +1491,12 @@ pub async fn update_percentage_form_handler(
             .await;
     }
 
-    Ok(Redirect::to("/savingsPlan"))
+    let redirect_url = if form.plan_for.as_deref() == Some("next") {
+        "/savingsPlan?for=next"
+    } else {
+        "/savingsPlan"
+    };
+    Ok(Redirect::to(redirect_url))
 }
 
 pub async fn balance_evenly_form_handler(
@@ -1595,7 +1667,7 @@ pub async fn bin_item_handler(
     Path(id): Path<i64>,
 ) -> Result<Response, (StatusCode, String)> {
     let raw_uid = crate::pot::get_user_id_from_headers_or_default(&headers, None);
-    let q = SavingsPlanQuery { user_id: Some(raw_uid) };
+    let q = SavingsPlanQuery { user_id: Some(raw_uid), plan_for: None };
     let _ = delete_item_api(State(state), Path(id), headers.clone(), Query(q)).await?;
     Ok(crate::mutation_redirect_or_json(&headers, "/savingsPlan#sliced-items-card"))
 }
@@ -1970,6 +2042,10 @@ mod tests {
             yearly_bills_reserve_tooltip: None,
             yearly_bills_count: 0,
             cycle_yearly_bills_coverage: Default::default(),
+            is_payday_today: false,
+            planning_for_next_payday: false,
+            today_payday_label: String::new(),
+            next_payday_label: String::new(),
             target_amount: 300.0,
             total_allocated: 300.0,
             unallocated_amount: 0.0,
@@ -2039,6 +2115,10 @@ mod tests {
             yearly_bills_reserve_tooltip: Some("• Insurance: £200.00/mo".into()),
             yearly_bills_count: 1,
             cycle_yearly_bills_coverage: Default::default(),
+            is_payday_today: false,
+            planning_for_next_payday: false,
+            today_payday_label: String::new(),
+            next_payday_label: String::new(),
             target_amount: 1500.0,
             total_allocated: 1500.0,
             unallocated_amount: 0.0,
@@ -2054,5 +2134,73 @@ mod tests {
         assert!(!plan.is_percentage_over_max());
         // Snap for £900 monthly pot budget: target = 2100 - 900 = 1200 => 40%
         assert_eq!(plan.snap_percent_for_budget(900.0), 40);
+    }
+
+    #[test]
+    fn test_resolve_savings_plan_target_date_supports_next_payday_planning_on_payday() {
+        let nov_30 = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let dec_31 = chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let dec_1 = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+
+        // Payday morning (default): evaluates as of today (30 Nov)
+        let (eff_today, is_pd, is_next, today_lbl, next_lbl) =
+            resolve_savings_plan_target_date(nov_30, 31, None);
+        assert_eq!(eff_today, nov_30);
+        assert!(is_pd);
+        assert!(!is_next);
+        assert_eq!(today_lbl, "30 Nov");
+        assert_eq!(next_lbl, "31 Dec");
+
+        // Payday afternoon ("for=next"): evaluates as of next payday (31 Dec)
+        let (eff_next, is_pd2, is_next2, _, _) =
+            resolve_savings_plan_target_date(nov_30, 31, Some("next"));
+        assert_eq!(eff_next, dec_31);
+        assert!(is_pd2);
+        assert!(is_next2);
+
+        // Verify zero Dec 1 jump after topping up today's share on Nov 30 afternoon:
+        // April bill £402.35 over 5 paydays (Nov 30..Mar 31) = £80.47/mo.
+        // After topping up £80.47 on Nov 30, balance is £80.47, remaining deficit £321.88 over 4 paydays = £80.47!
+        let april_bill = crate::models::Outgoing {
+            id: 1,
+            name: "Home Insurance".to_string(),
+            cost: 402.35,
+            outgoing_day: 21,
+            outgoing_month: Some(4),
+            year_interval: Some(1),
+            starting_year: Some(2026),
+            bill: Some(true),
+            rent: Some(false),
+            hidden_from_total: Some(false),
+            paused: Some(false),
+            pause_reason: None,
+            paused_at: None,
+            user_id: "jason".to_string(),
+            account_id: Some(1),
+            account_name: None,
+            account_type: None,
+            archived: Some(false),
+        };
+        let next_mode_calc = crate::models::calculate_yearly_bills_monthly_saving(
+            eff_next,
+            31,
+            &[april_bill.clone()],
+            80.47,
+        );
+        let dec_1_calc = crate::models::calculate_yearly_bills_monthly_saving(
+            dec_1,
+            31,
+            &[april_bill],
+            80.47,
+        );
+        assert_eq!(next_mode_calc.monthly_saving, 80.47);
+        assert_eq!(next_mode_calc.monthly_saving, dec_1_calc.monthly_saving);
+
+        // Non-payday (Dec 1): toggle is hidden and always evaluates as of today
+        let (eff_non_pd, is_pd3, is_next3, _, _) =
+            resolve_savings_plan_target_date(dec_1, 31, Some("next"));
+        assert_eq!(eff_non_pd, dec_1);
+        assert!(!is_pd3);
+        assert!(!is_next3);
     }
 }

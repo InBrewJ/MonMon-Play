@@ -1418,9 +1418,12 @@ describe('MonMon Offline Mode Client Controller (offline-mode.js)', () => {
 
     const transfersHtml = fs.readFileSync(path.join(ROOT_DIR, 'modules/monmon-rs/templates/transfers.html'), 'utf8');
     assert.match(transfersHtml, /id="tab-btn-next"[^>]*data-offline-allowed="true"|class="tab-btn[^"]*"[^>]*data-offline-allowed="true"[^>]*id="tab-btn-next"/);
+    assert.match(transfersHtml, /id="tab-btn-upcoming"[^>]*data-offline-allowed="true"|class="tab-btn[^"]*"[^>]*data-offline-allowed="true"[^>]*id="tab-btn-upcoming"/);
     assert.match(transfersHtml, /id="tab-btn-last"[^>]*data-offline-allowed="true"|class="tab-btn[^"]*"[^>]*data-offline-allowed="true"[^>]*id="tab-btn-last"/);
-    assert.match(transfersHtml, /id="next-clear-btn"[^>]*data-offline-allowed="true"/);
-    assert.match(transfersHtml, /id="last-clear-btn"[^>]*data-offline-allowed="true"/);
+    assert.match(transfersHtml, /id="\{\{\s*tab_key\s*\}\}-clear-btn"[^>]*data-offline-allowed="true"/);
+    assert.match(transfersHtml, /render_window_panel\(next_window,\s*"next"/);
+    assert.match(transfersHtml, /render_window_panel\(up,\s*"upcoming"/);
+    assert.match(transfersHtml, /render_window_panel\(last_window,\s*"last"/);
     const copyBtns = transfersHtml.match(/<button[^>]*class="btn-copy-amt"[^>]*>/g) || [];
     assert.ok(copyBtns.length > 0);
     for (const tag of copyBtns) {

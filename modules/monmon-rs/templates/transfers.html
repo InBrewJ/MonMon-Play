@@ -448,32 +448,20 @@
             </div>
         </div>
 
-        <!-- Cycle Switcher Tabs -->
-        <div class="tabs-nav" role="tablist">
-            <button type="button" class="tab-btn {% if selected_tab == "next" %}active{% endif %}" onclick="switchWindowTab('next')" id="tab-btn-next" data-offline-allowed="true">
-                <i class="fas fa-forward" style="margin-right: 6px;"></i> Next Payday ({{ next_window.payday_date }})
-                {% if next_window.is_today %}<span style="color: #10b981; font-weight: 800; margin-left: 4px;">• Today</span>{% endif %}
-            </button>
-            <button type="button" class="tab-btn {% if selected_tab == "last" %}active{% endif %}" onclick="switchWindowTab('last')" id="tab-btn-last" data-offline-allowed="true">
-                <i class="fas fa-history" style="margin-right: 6px;"></i> Last Payday ({{ last_window.payday_date }})
-            </button>
-        </div>
-
-        <!-- ================= NEXT PAYDAY TAB PANEL ================= -->
-        <div id="panel-next" style="display: {% if selected_tab == "next" %}block{% else %}none{% endif %};">
-            {% if next_window.cycle_yearly_bills_coverage.has_shortfall() %}
-            <div id="transfers-next-yearly-shortfall-alert"
+        {% macro render_window_panel(w, tab_key, card_prefix) %}
+            {% if w.cycle_yearly_bills_coverage.has_shortfall() %}
+            <div id="transfers-{{ tab_key }}-yearly-shortfall-alert"
                  role="alert"
                  style="background: linear-gradient(135deg, rgba(239, 68, 68, 0.16) 0%, rgba(245, 158, 11, 0.14) 100%); border: 2px solid #ef4444; border-left: 6px solid #dc2626; border-radius: 12px; padding: 1rem 1.25rem; margin-bottom: 1.25rem;">
                 <div style="font-weight: 800; font-size: 1rem; color: #f87171;">
                     <i class="fas fa-exclamation-triangle" style="margin-right: 6px;"></i>
-                    Yearly Bill Funding Shortfall: £{{ next_window.cycle_yearly_bills_coverage.total_shortfall_formatted() }}
+                    Yearly Bill Funding Shortfall: £{{ w.cycle_yearly_bills_coverage.total_shortfall_formatted() }}
                 </div>
                 <div style="font-size: 0.84rem; color: var(--text-main); margin-top: 4px; line-height: 1.45;">
                     Yearly bills due in this cycle are not auto-deducted from your monthly salary transfers, but these outgoing accounts need topping up:
                 </div>
                 <ul style="margin: 8px 0 0 1.1rem; padding: 0; font-size: 0.84rem; color: var(--text-main); line-height: 1.55;">
-                    {% for item in next_window.cycle_yearly_bills_coverage.shortfall_items %}
+                    {% for item in w.cycle_yearly_bills_coverage.shortfall_items %}
                     <li>
                         <b>{{ item.name }}</b> (£{{ item.cost_formatted() }}, due {{ item.due_date }}) —
                         <b>{{ item.account_label() }}</b> has £{{ item.available_formatted() }}
@@ -482,13 +470,13 @@
                     {% endfor %}
                 </ul>
             </div>
-            {% else if next_window.cycle_yearly_bills_coverage.is_fully_covered() %}
-            <div id="transfers-next-yearly-covered-note"
+            {% else if w.cycle_yearly_bills_coverage.is_fully_covered() %}
+            <div id="transfers-{{ tab_key }}-yearly-covered-note"
                  style="margin-bottom: 1rem; padding: 9px 14px; border-radius: 8px; background: rgba(16, 185, 129, 0.1); border-left: 4px solid #10b981; font-size: 0.84rem; color: var(--text-main); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;"
-                 title="{{ next_window.cycle_yearly_bills_coverage.format_tooltip() }}">
+                 title="{{ w.cycle_yearly_bills_coverage.format_tooltip() }}">
                 <span>
                     <i class="fas fa-check-circle" style="color: #10b981; margin-right: 6px;"></i>
-                    <b>£{{ next_window.cycle_yearly_bills_coverage.total_cost_formatted() }}</b> in cycle yearly bills ({{ next_window.cycle_yearly_bills_coverage.bills_count }} bill{% if next_window.cycle_yearly_bills_coverage.bills_count != 1 %}s{% endif %}) already covered by outgoing account balances — excluded from salary transfers.
+                    <b>£{{ w.cycle_yearly_bills_coverage.total_cost_formatted() }}</b> in cycle yearly bills ({{ w.cycle_yearly_bills_coverage.bills_count }} bill{% if w.cycle_yearly_bills_coverage.bills_count != 1 %}s{% endif %}) already covered by outgoing account balances — excluded from salary transfers.
                 </span>
                 <a href="/myOutgoings?tab=yearly" style="font-size: 0.78rem; color: #10b981; font-weight: 700; text-decoration: none;">View Yearly Bills &rarr;</a>
             </div>
@@ -497,27 +485,27 @@
             <div class="kpi-grid">
                 <div class="kpi-box">
                     <span class="kpi-label"><i class="fas fa-coins" style="color: var(--primary, #6366f1); margin-right: 4px;"></i> Total to Transfer</span>
-                    <span class="kpi-value" style="color: #38bdf8;">£{{ next_window.total_to_transfer_formatted }}</span>
+                    <span class="kpi-value" style="color: #38bdf8;">£{{ w.total_to_transfer_formatted }}</span>
                     <span class="kpi-subtext">
-                        {% if next_window.direct_commitments_total > 0.005 %}
-                        + £{{ next_window.direct_commitments_total_formatted }} {{ next_window.direct_commitments_short_label() }} (£{{ next_window.total_commitments_formatted }} total)
+                        {% if w.direct_commitments_total > 0.005 %}
+                        + £{{ w.direct_commitments_total_formatted }} {{ w.direct_commitments_short_label() }} (£{{ w.total_commitments_formatted }} total)
                         {% else %}
-                        {{ next_window.transfers_count }} transfer destination{% if next_window.transfers_count != 1 %}s{% endif %}
+                        {{ w.transfers_count }} transfer destination{% if w.transfers_count != 1 %}s{% endif %}
                         {% endif %}
                     </span>
                 </div>
                 <div class="kpi-box">
-                    <span class="kpi-label"><i class="fas fa-wallet" style="color: #10b981; margin-right: 4px;"></i> From: {{ next_window.source_account_name }}</span>
-                    <span class="kpi-value">£{{ next_window.source_account_balance_formatted }}</span>
+                    <span class="kpi-label"><i class="fas fa-wallet" style="color: #10b981; margin-right: 4px;"></i> From: {{ w.source_account_name }}</span>
+                    <span class="kpi-value">£{{ w.source_account_balance_formatted }}</span>
                     <span class="kpi-subtext">Current available balance</span>
                 </div>
                 <div class="kpi-box">
-                    <span class="kpi-label"><i class="fas fa-hourglass-half" style="color: #f59e0b; margin-right: 4px;"></i> Balance After {% if next_window.direct_commitments_total > 0.005 %}Obligations{% else %}Transfers{% endif %}</span>
-                    <span class="kpi-value" style="color: {% if next_window.source_account_remaining_balance >= 0.0 %}#10b981{% else %}#ef4444{% endif %};">
-                        £{{ next_window.source_account_remaining_balance_formatted }}
+                    <span class="kpi-label"><i class="fas fa-hourglass-half" style="color: #f59e0b; margin-right: 4px;"></i> Balance After {% if w.direct_commitments_total > 0.005 %}Obligations{% else %}Transfers{% endif %}</span>
+                    <span class="kpi-value" style="color: {% if w.source_account_remaining_balance >= 0.0 %}#10b981{% else %}#ef4444{% endif %};">
+                        £{{ w.source_account_remaining_balance_formatted }}
                     </span>
                     <span class="kpi-subtext">
-                        {% if next_window.direct_commitments_total > 0.005 %}
+                        {% if w.direct_commitments_total > 0.005 %}
                         After transfers & direct obligations
                         {% else %}
                         Remaining in source account
@@ -525,31 +513,33 @@
                     </span>
                 </div>
                 <div class="kpi-box">
-                    <span class="kpi-label"><i class="far fa-calendar-check" style="color: #a855f7; margin-right: 4px;"></i> Payday Date</span>
-                    <span class="kpi-value" style="font-size: 1.15rem; font-family: inherit;">{{ next_window.payday_display }}</span>
+                    <span class="kpi-label"><i class="far fa-calendar-check" style="color: #a855f7; margin-right: 4px;"></i> {% if tab_key == "last" %}Last Payday Date{% else %}Payday Date{% endif %}</span>
+                    <span class="kpi-value" style="font-size: 1.15rem; font-family: inherit;">{{ w.payday_display }}</span>
                     <span class="kpi-subtext">
-                        {% if next_window.is_today %}
+                        {% if w.is_today %}
                         <strong style="color: #10b981;">Arrived today!</strong>
+                        {% else if w.days_away < 0 %}
+                        {{ -w.days_away }} days ago
                         {% else %}
-                        Due in <strong>{{ next_window.days_away }} day{% if next_window.days_away != 1 %}s{% endif %}</strong>
+                        Due in <strong>{{ w.days_away }} day{% if w.days_away != 1 %}s{% endif %}</strong>
                         {% endif %}
                     </span>
                 </div>
             </div>
 
             <!-- Funding & Savings Coverage Indicator -->
-            {% if next_window.show_coverage_indicator %}
-            <div class="coverage-indicator-card {% if !next_window.is_fully_covered %}coverage-shortfall{% else if next_window.coverage_badge_css == "pill-purple" %}coverage-credit{% else if next_window.coverage_badge_css == "pill-cyan" %}coverage-cyan{% else if next_window.savings_needed_to_topup > 0.005 %}coverage-partial{% else %}coverage-covered{% endif %}">
+            {% if w.show_coverage_indicator %}
+            <div class="coverage-indicator-card {% if !w.is_fully_covered %}coverage-shortfall{% else if w.coverage_badge_css == "pill-purple" %}coverage-credit{% else if w.coverage_badge_css == "pill-cyan" %}coverage-cyan{% else if w.savings_needed_to_topup > 0.005 %}coverage-partial{% else %}coverage-covered{% endif %}">
                 <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
                     <div style="display: flex; align-items: center; gap: 12px;">
                         <div>
-                            {% if !next_window.is_fully_covered %}
+                            {% if !w.is_fully_covered %}
                             <i class="fas fa-exclamation-triangle" style="color: #ef4444; font-size: 1.5rem;"></i>
-                            {% else if next_window.coverage_badge_css == "pill-purple" %}
+                            {% else if w.coverage_badge_css == "pill-purple" %}
                             <i class="fas fa-credit-card" style="color: #c084fc; font-size: 1.5rem;"></i>
-                            {% else if next_window.coverage_badge_css == "pill-cyan" %}
+                            {% else if w.coverage_badge_css == "pill-cyan" %}
                             <i class="fas fa-money-bill-wave" style="color: #22d3ee; font-size: 1.5rem;"></i>
-                            {% else if next_window.savings_needed_to_topup > 0.005 %}
+                            {% else if w.savings_needed_to_topup > 0.005 %}
                             <i class="fas fa-coins" style="color: #f59e0b; font-size: 1.5rem;"></i>
                             {% else %}
                             <i class="fas fa-check-circle" style="color: #10b981; font-size: 1.5rem;"></i>
@@ -558,42 +548,42 @@
                         <div>
                             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                                 <span style="font-size: 0.96rem; font-weight: 800; color: var(--text-main, #f8fafc);">
-                                    {{ next_window.coverage_title }}
+                                    {{ w.coverage_title }}
                                 </span>
-                                <span class="coverage-pill {{ next_window.coverage_badge_css }}">
-                                    {% if !next_window.is_fully_covered %}
+                                <span class="coverage-pill {{ w.coverage_badge_css }}">
+                                    {% if !w.is_fully_covered %}
                                     <i class="fas fa-arrow-down"></i>
-                                    {% else if next_window.coverage_badge_css == "pill-purple" %}
+                                    {% else if w.coverage_badge_css == "pill-purple" %}
                                     <i class="fas fa-credit-card"></i>
-                                    {% else if next_window.coverage_badge_css == "pill-cyan" %}
+                                    {% else if w.coverage_badge_css == "pill-cyan" %}
                                     <i class="fas fa-exchange-alt"></i>
-                                    {% else if next_window.savings_needed_to_topup > 0.005 %}
+                                    {% else if w.savings_needed_to_topup > 0.005 %}
                                     <i class="fas fa-piggy-bank"></i>
                                     {% else %}
                                     <i class="fas fa-shield-alt"></i>
                                     {% endif %}
-                                    {{ next_window.coverage_badge_text }}
+                                    {{ w.coverage_badge_text }}
                                 </span>
                             </div>
                             <div style="font-size: 0.8rem; color: var(--text-muted, #94a3b8); margin-top: 4px;">
-                                {{ next_window.coverage_description }}
+                                {{ w.coverage_description }}
                             </div>
                         </div>
                     </div>
 
                     <div style="text-align: right;">
-                        {% if next_window.direct_commitments_total > 0.005 %}
+                        {% if w.direct_commitments_total > 0.005 %}
                         <span style="font-size: 0.74rem; color: var(--text-muted, #94a3b8); display: block; text-transform: uppercase; font-weight: 700;">Total Commitments</span>
-                        <span style="font-size: 1.25rem; font-weight: 800; color: #38bdf8;">£{{ next_window.total_commitments_formatted }}</span>
-                        <span style="font-size: 0.72rem; color: var(--text-muted, #94a3b8); display: block;">£{{ next_window.total_to_transfer_formatted }} transfers + £{{ next_window.direct_commitments_total_formatted }} {{ next_window.direct_commitments_short_label() }}</span>
+                        <span style="font-size: 1.25rem; font-weight: 800; color: #38bdf8;">£{{ w.total_commitments_formatted }}</span>
+                        <span style="font-size: 0.72rem; color: var(--text-muted, #94a3b8); display: block;">£{{ w.total_to_transfer_formatted }} transfers + £{{ w.direct_commitments_total_formatted }} {{ w.direct_commitments_short_label() }}</span>
                         {% else %}
                         <span style="font-size: 0.74rem; color: var(--text-muted, #94a3b8); display: block; text-transform: uppercase; font-weight: 700;">Required Transfers</span>
-                        <span style="font-size: 1.25rem; font-weight: 800; color: #38bdf8;">£{{ next_window.total_to_transfer_formatted }}</span>
+                        <span style="font-size: 1.25rem; font-weight: 800; color: #38bdf8;">£{{ w.total_to_transfer_formatted }}</span>
                         {% endif %}
                     </div>
                 </div>
 
-                {% if !next_window.outgoings_funding_plan.is_empty() %}
+                {% if !w.outgoings_funding_plan.is_empty() %}
                 <div style="margin-top: 14px; padding-top: 12px; border-top: 1px dashed rgba(245, 158, 11, 0.25);">
                     <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
                         <span style="font-size: 0.85rem; font-weight: 700; color: #f59e0b; display: inline-flex; align-items: center; gap: 6px;">
@@ -605,7 +595,7 @@
                     </div>
 
                     <div style="display: flex; flex-direction: column; gap: 8px;">
-                        {% for step in next_window.outgoings_funding_plan %}
+                        {% for step in w.outgoings_funding_plan %}
                         <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; background: rgba(15, 23, 42, 0.5); border: 1px solid rgba(245, 158, 11, 0.2); border-radius: 8px; padding: 8px 12px;">
                             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.86rem;">
                                 {% if step.from_savings_account_type == "CREDIT" %}
@@ -670,7 +660,7 @@
             {% endif %}
 
             <!-- Direct Bills, Overdraft & Monthly Pot Retained Directly in Incoming Account -->
-            {% if next_window.has_direct_commitments() %}
+            {% if w.has_direct_commitments() %}
             <div style="margin-bottom: 2rem;">
                 <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
                     <div style="display: flex; align-items: center; gap: 8px;">
@@ -678,28 +668,28 @@
                             <i class="fas fa-receipt"></i>
                         </span>
                         <h3 style="margin: 0; font-size: 1.1rem; font-weight: 800; color: var(--text-main, #f8fafc);">
-                            {{ next_window.direct_commitments_heading() }} on {{ next_window.source_account_name }} ({{ next_window.direct_commitments_count }})
+                            {{ w.direct_commitments_heading() }} on {{ w.source_account_name }} ({{ w.direct_commitments_count }})
                         </h3>
                     </div>
                     <span style="font-size: 0.85rem; font-weight: 800; color: #10b981; background: rgba(16, 185, 129, 0.12); padding: 4px 10px; border-radius: 6px; border: 1px solid rgba(16, 185, 129, 0.25);">
-                        Total Direct Commitments: £{{ next_window.direct_commitments_total_formatted }}
+                        Total Direct Commitments: £{{ w.direct_commitments_total_formatted }}
                     </span>
                 </div>
 
                 <div style="font-size: 0.8rem; color: var(--text-muted, #94a3b8); margin-bottom: 12px; background: rgba(15, 23, 42, 0.5); padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border-color, #334155); display: flex; align-items: center; gap: 8px;">
                     <i class="fas fa-info-circle" style="color: #38bdf8;"></i>
                     <span>
-                        Debited straight from or retained in <strong>{{ next_window.source_account_name }}</strong> (standing orders, direct debits, overdraft reserve &amp; monthly pot allowances). No inter-account transfer is needed, but £{{ next_window.direct_commitments_total_formatted }} must stay in this account.
+                        Debited straight from or retained in <strong>{{ w.source_account_name }}</strong> (standing orders, direct debits, overdraft reserve &amp; monthly pot allowances). No inter-account transfer is needed, but £{{ w.direct_commitments_total_formatted }} must stay in this account.
                     </span>
                 </div>
 
                 <div style="display: flex; flex-direction: column; gap: 10px;">
-                    {% for item in next_window.direct_outgoings_items %}
-                    <div class="transfer-card" id="card-{{ item.id }}" data-item-id="{{ item.id }}" data-window="next">
+                    {% for item in w.direct_outgoings_items %}
+                    <div class="transfer-card" id="card-{{ card_prefix }}{{ item.id }}" data-item-id="{{ item.id }}" data-window="{{ tab_key }}">
                         <div class="transfer-card-header">
                             <div style="display: flex; align-items: center; gap: 8px;">
                                 <label class="transfer-chk-box" title="Mark bill as tracked/paid" onclick="event.stopPropagation();">
-                                    <input type="checkbox" id="chk-next-{{ item.id }}" onchange="toggleTransferDone('next', '{{ item.id }}')">
+                                    <input type="checkbox" id="chk-{{ tab_key }}-{{ item.id }}" onchange="toggleTransferDone('{{ tab_key }}', '{{ item.id }}')">
                                     <span class="transfer-chk-mark"><i class="fas fa-check"></i></span>
                                 </label>
                                 <h4 class="transfer-title">
@@ -743,12 +733,12 @@
                     </div>
                     {% endfor %}
 
-                    {% if let Some(overdraft) = next_window.direct_overdraft_item %}
-                    <div class="transfer-card" id="card-{{ overdraft.id }}" data-item-id="{{ overdraft.id }}" data-window="next">
+                    {% if let Some(overdraft) = w.direct_overdraft_item %}
+                    <div class="transfer-card" id="card-{{ card_prefix }}{{ overdraft.id }}" data-item-id="{{ overdraft.id }}" data-window="{{ tab_key }}">
                         <div class="transfer-card-header">
                             <div style="display: flex; align-items: center; gap: 8px;">
                                 <label class="transfer-chk-box" title="Mark overdraft reserve as tracked" onclick="event.stopPropagation();">
-                                    <input type="checkbox" id="chk-next-{{ overdraft.id }}" onchange="toggleTransferDone('next', '{{ overdraft.id }}')">
+                                    <input type="checkbox" id="chk-{{ tab_key }}-{{ overdraft.id }}" onchange="toggleTransferDone('{{ tab_key }}', '{{ overdraft.id }}')">
                                     <span class="transfer-chk-mark"><i class="fas fa-check"></i></span>
                                 </label>
                                 <h4 class="transfer-title">
@@ -762,7 +752,7 @@
 
                         <div class="transfer-flow-row">
                             <span>Account:</span>
-                            <span class="account-pill"><i class="fas fa-wallet" style="color: #f59e0b;"></i> {{ next_window.source_account_name }}</span>
+                            <span class="account-pill"><i class="fas fa-wallet" style="color: #f59e0b;"></i> {{ w.source_account_name }}</span>
                             <span style="margin-left: 10px; color: var(--text-muted, #94a3b8);">Current Balance:</span>
                             <span class="account-pill" style="border-color: rgba(239, 68, 68, 0.4); color: #ef4444;"><i class="fas fa-exclamation-circle"></i> £{{ overdraft.current_balance_formatted }}</span>
                         </div>
@@ -774,14 +764,14 @@
                             </div>
                             <div>
                                 <span class="stat-item-label">Action</span>
-                                <div class="stat-item-val" style="font-size: 0.9rem; color: var(--text-muted, #94a3b8);">Retained in {{ next_window.source_account_name }}</div>
+                                <div class="stat-item-val" style="font-size: 0.9rem; color: var(--text-muted, #94a3b8);">Retained in {{ w.source_account_name }}</div>
                             </div>
                         </div>
 
                         <!-- Stacked Action Bar -->
                         <div class="transfer-actions-bar">
                             <span style="font-size: 0.78rem; color: var(--text-muted, #94a3b8);">
-                                Retained in {{ next_window.source_account_name }} to pay down overdraft balance
+                                Retained in {{ w.source_account_name }} to pay down overdraft balance
                             </span>
                             <div style="display: flex; gap: 8px; align-items: center;">
                                 <button type="button" class="btn-copy-amt" data-offline-allowed="true" onclick="copyTransferAmount('{{ overdraft.amount_formatted }}', this)">
@@ -792,12 +782,12 @@
                     </div>
                     {% endif %}
 
-                    {% for item in next_window.direct_pot_items %}
-                    <div class="transfer-card" id="card-{{ item.id }}" data-item-id="{{ item.id }}" data-window="next">
+                    {% for item in w.direct_pot_items %}
+                    <div class="transfer-card" id="card-{{ card_prefix }}{{ item.id }}" data-item-id="{{ item.id }}" data-window="{{ tab_key }}">
                         <div class="transfer-card-header">
                             <div style="display: flex; align-items: center; gap: 8px;">
                                 <label class="transfer-chk-box" title="Mark monthly pot allowance as tracked" onclick="event.stopPropagation();">
-                                    <input type="checkbox" id="chk-next-{{ item.id }}" onchange="toggleTransferDone('next', '{{ item.id }}')">
+                                    <input type="checkbox" id="chk-{{ tab_key }}-{{ item.id }}" onchange="toggleTransferDone('{{ tab_key }}', '{{ item.id }}')">
                                     <span class="transfer-chk-mark"><i class="fas fa-check"></i></span>
                                 </label>
                                 <h4 class="transfer-title">
@@ -845,11 +835,11 @@
             <!-- Itemized Transfer Cards -->
             <div style="margin-bottom: 1rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                 <h3 style="margin: 0; font-size: 1.1rem; font-weight: 800; color: var(--text-main, #f8fafc);">
-                    Required Payday Transfers ({{ next_window.transfers_count }})
+                    Required Payday Transfers ({{ w.transfers_count }})
                 </h3>
                 <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-                    <span id="next-checked-summary" style="font-size: 0.8rem; color: #10b981; font-weight: 700; display: none;"></span>
-                    <button type="button" id="next-clear-btn" class="btn-clear-checks" data-offline-allowed="true" onclick="clearAllChecks('next')" style="display: none;" title="Clear all ticks for next payday">
+                    <span id="{{ tab_key }}-checked-summary" style="font-size: 0.8rem; color: #10b981; font-weight: 700; display: none;"></span>
+                    <button type="button" id="{{ tab_key }}-clear-btn" class="btn-clear-checks" data-offline-allowed="true" onclick="clearAllChecks('{{ tab_key }}')" style="display: none;" title="Clear all ticks for next payday">
                         <i class="fas fa-undo-alt"></i> Clear all checks
                     </button>
                     <span style="font-size: 0.8rem; color: var(--text-muted, #94a3b8);">
@@ -858,33 +848,33 @@
                 </div>
             </div>
 
-            {% if next_window.items.is_empty() %}
+            {% if w.items.is_empty() %}
             <div style="background: var(--card-bg, #1e293b); border: 1px dashed var(--border-color, #334155); border-radius: 12px; padding: 2.5rem; text-align: center; color: var(--text-muted, #94a3b8);">
                 <i class="fas fa-check-circle fa-2x" style="color: #10b981; margin-bottom: 10px;"></i>
                 <p style="margin: 0; font-size: 0.95rem;">No active savings plan targets or account outgoings configured for this payday.</p>
             </div>
             {% else %}
-            <div id="transfer-cards-container-next">
-                {% if !next_window.outgoings_items.is_empty() %}
+            <div id="transfer-cards-container-{{ tab_key }}">
+                {% if !w.outgoings_items.is_empty() %}
                 <div style="margin-bottom: 2rem;">
                     <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
                         <span style="display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 6px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; font-size: 0.9rem;">
                             <i class="fas fa-file-invoice-dollar"></i>
                         </span>
                         <h4 style="margin: 0; font-size: 1.05rem; font-weight: 800; color: var(--text-main, #f8fafc);">
-                            Account Outgoings Cover ({{ next_window.outgoings_items.len() }})
+                            Account Outgoings Cover ({{ w.outgoings_items.len() }})
                         </h4>
                         <span style="font-size: 0.78rem; color: var(--text-muted, #94a3b8);">
                             • Funds needed in other accounts to pay upcoming bills
                         </span>
                     </div>
 
-                    {% for item in next_window.outgoings_items %}
-                    <div class="transfer-card" id="card-{{ item.id }}" data-item-id="{{ item.id }}" data-window="next">
+                    {% for item in w.outgoings_items %}
+                    <div class="transfer-card" id="card-{{ card_prefix }}{{ item.id }}" data-item-id="{{ item.id }}" data-window="{{ tab_key }}">
                         <div class="transfer-card-header">
                             <div style="display: flex; align-items: center; gap: 8px;">
                                 <label class="transfer-chk-box" title="Mark transfer as completed" onclick="event.stopPropagation();">
-                                    <input type="checkbox" id="chk-next-{{ item.id }}" onchange="toggleTransferDone('next', '{{ item.id }}')">
+                                    <input type="checkbox" id="chk-{{ tab_key }}-{{ item.id }}" onchange="toggleTransferDone('{{ tab_key }}', '{{ item.id }}')">
                                     <span class="transfer-chk-mark"><i class="fas fa-check"></i></span>
                                 </label>
                                 <h4 class="transfer-title">
@@ -923,10 +913,10 @@
 
                         {% if !item.breakdown.is_empty() %}
                         <div style="margin-bottom: 10px;">
-                            <button type="button" class="breakdown-toggle-btn" data-offline-allowed="true" onclick="toggleBreakdown('next-{{ item.id }}')">
-                                <i class="fas fa-chevron-down" id="icon-next-{{ item.id }}"></i> View {{ item.breakdown.len() }} outgoing{% if item.breakdown.len() != 1 %}s{% endif %} covered
+                            <button type="button" class="breakdown-toggle-btn" data-offline-allowed="true" onclick="toggleBreakdown('{{ tab_key }}-{{ item.id }}')">
+                                <i class="fas fa-chevron-down" id="icon-{{ tab_key }}-{{ item.id }}"></i> View {{ item.breakdown.len() }} outgoing{% if item.breakdown.len() != 1 %}s{% endif %} covered
                             </button>
-                            <div id="breakdown-next-{{ item.id }}" style="display: none; background: var(--card-bg-subtle, #0f172a); border: 1px solid var(--border-color, #334155); border-radius: 6px; padding: 6px 10px; margin-top: 6px;">
+                            <div id="breakdown-{{ tab_key }}-{{ item.id }}" style="display: none; background: var(--card-bg-subtle, #0f172a); border: 1px solid var(--border-color, #334155); border-radius: 6px; padding: 6px 10px; margin-top: 6px;">
                                 <table class="breakdown-table">
                                     <thead>
                                         <tr>
@@ -967,26 +957,26 @@
                 </div>
                 {% endif %}
 
-                {% if !next_window.pot_items.is_empty() %}
+                {% if !w.pot_items.is_empty() %}
                 <div style="margin-bottom: 2rem;">
                     <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
                         <span style="display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 6px; background: rgba(16, 185, 129, 0.15); color: #10b981; font-size: 0.9rem;">
                             <i class="fas fa-shopping-basket"></i>
                         </span>
                         <h4 style="margin: 0; font-size: 1.05rem; font-weight: 800; color: var(--text-main, #f8fafc);">
-                            Monthly Pot Transfers ({{ next_window.pot_items.len() }})
+                            Monthly Pot Transfers ({{ w.pot_items.len() }})
                         </h4>
                         <span style="font-size: 0.78rem; color: var(--text-muted, #94a3b8);">
                             • Living allowance & designated spending accounts (MAX / mo)
                         </span>
                     </div>
 
-                    {% for item in next_window.pot_items %}
-                    <div class="transfer-card" id="card-{{ item.id }}" data-item-id="{{ item.id }}" data-window="next">
+                    {% for item in w.pot_items %}
+                    <div class="transfer-card" id="card-{{ card_prefix }}{{ item.id }}" data-item-id="{{ item.id }}" data-window="{{ tab_key }}">
                         <div class="transfer-card-header">
                             <div style="display: flex; align-items: center; gap: 8px;">
                                 <label class="transfer-chk-box" title="Mark transfer as completed" onclick="event.stopPropagation();">
-                                    <input type="checkbox" id="chk-next-{{ item.id }}" onchange="toggleTransferDone('next', '{{ item.id }}')">
+                                    <input type="checkbox" id="chk-{{ tab_key }}-{{ item.id }}" onchange="toggleTransferDone('{{ tab_key }}', '{{ item.id }}')">
                                     <span class="transfer-chk-mark"><i class="fas fa-check"></i></span>
                                 </label>
                                 <h4 class="transfer-title">
@@ -1039,26 +1029,26 @@
                 </div>
                 {% endif %}
 
-                {% if !next_window.savings_items.is_empty() %}
+                {% if !w.savings_items.is_empty() %}
                 <div style="margin-bottom: 1rem;">
                     <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
                         <span style="display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 6px; background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 0.9rem;">
                             <i class="fas fa-piggy-bank"></i>
                         </span>
                         <h4 style="margin: 0; font-size: 1.05rem; font-weight: 800; color: var(--text-main, #f8fafc);">
-                            Savings & Sinking Fund Transfers ({{ next_window.savings_items.len() }})
+                            Savings & Sinking Fund Transfers ({{ w.savings_items.len() }})
                         </h4>
                         <span style="font-size: 0.78rem; color: var(--text-muted, #94a3b8);">
                             • Savings plan goals & MonMon calculated annual bills reserve
                         </span>
                     </div>
 
-                    {% for item in next_window.savings_items %}
-                    <div class="transfer-card" id="card-{{ item.id }}" data-item-id="{{ item.id }}" data-window="next">
+                    {% for item in w.savings_items %}
+                    <div class="transfer-card" id="card-{{ card_prefix }}{{ item.id }}" data-item-id="{{ item.id }}" data-window="{{ tab_key }}">
                         <div class="transfer-card-header">
                             <div style="display: flex; align-items: center; gap: 8px;">
                                 <label class="transfer-chk-box" title="Mark transfer as completed" onclick="event.stopPropagation();">
-                                    <input type="checkbox" id="chk-next-{{ item.id }}" onchange="toggleTransferDone('next', '{{ item.id }}')">
+                                    <input type="checkbox" id="chk-{{ tab_key }}-{{ item.id }}" onchange="toggleTransferDone('{{ tab_key }}', '{{ item.id }}')">
                                     <span class="transfer-chk-mark"><i class="fas fa-check"></i></span>
                                 </label>
                                 <h4 class="transfer-title">
@@ -1109,10 +1099,10 @@
 
                         {% if !item.breakdown.is_empty() %}
                         <div style="margin-bottom: 10px;">
-                            <button type="button" class="breakdown-toggle-btn" data-offline-allowed="true" onclick="toggleBreakdown('next-{{ item.id }}')">
-                                <i class="fas fa-chevron-down" id="icon-next-{{ item.id }}"></i> View {{ item.breakdown.len() }} upcoming annual bills covered
+                            <button type="button" class="breakdown-toggle-btn" data-offline-allowed="true" onclick="toggleBreakdown('{{ tab_key }}-{{ item.id }}')">
+                                <i class="fas fa-chevron-down" id="icon-{{ tab_key }}-{{ item.id }}"></i> View {{ item.breakdown.len() }} upcoming annual bills covered
                             </button>
-                            <div id="breakdown-next-{{ item.id }}" style="display: none; background: var(--card-bg-subtle, #0f172a); border: 1px solid var(--border-color, #334155); border-radius: 6px; padding: 6px 10px; margin-top: 6px;">
+                            <div id="breakdown-{{ tab_key }}-{{ item.id }}" style="display: none; background: var(--card-bg-subtle, #0f172a); border: 1px solid var(--border-color, #334155); border-radius: 6px; padding: 6px 10px; margin-top: 6px;">
                                 <table class="breakdown-table">
                                     <thead>
                                         <tr>
@@ -1154,663 +1144,52 @@
                 {% endif %}
             </div>
             {% endif %}
+        {% endmacro %}
+
+        <!-- Cycle Switcher Tabs -->
+        <div class="tabs-nav" role="tablist">
+            <button type="button" class="tab-btn {% if selected_tab == "next" %}active{% endif %}" onclick="switchWindowTab('next')" id="tab-btn-next" data-offline-allowed="true">
+                {% if next_window.is_today %}
+                <i class="fas fa-bolt" style="margin-right: 6px; color: #10b981;"></i> Today ({{ next_window.payday_date }})
+                <span style="color: #10b981; font-weight: 800; margin-left: 4px;">• Today</span>
+                {% else %}
+                <i class="fas fa-forward" style="margin-right: 6px;"></i> Next Payday ({{ next_window.payday_date }})
+                {% endif %}
+            </button>
+            {% if let Some(up) = upcoming_window %}
+            <button type="button" class="tab-btn {% if selected_tab == "upcoming" %}active{% endif %}" onclick="switchWindowTab('upcoming')" id="tab-btn-upcoming" data-offline-allowed="true">
+                <i class="fas fa-forward" style="margin-right: 6px;"></i> Next Payday ({{ up.payday_date }})
+            </button>
+            {% endif %}
+            <button type="button" class="tab-btn {% if selected_tab == "last" %}active{% endif %}" onclick="switchWindowTab('last')" id="tab-btn-last" data-offline-allowed="true">
+                <i class="fas fa-history" style="margin-right: 6px;"></i> Last Payday ({{ last_window.payday_date }})
+            </button>
         </div>
+
+        <!-- ================= PRIMARY (TODAY OR NEXT) PAYDAY TAB PANEL ================= -->
+        <div id="panel-next" style="display: {% if selected_tab == "next" %}block{% else %}none{% endif %};">
+            {% call render_window_panel(next_window, "next", "") %}
+        </div>
+
+        <!-- ================= UPCOMING NEXT PAYDAY TAB PANEL (PAYDAY ONLY) ================= -->
+        {% if let Some(up) = upcoming_window %}
+        <div id="panel-upcoming" style="display: {% if selected_tab == "upcoming" %}block{% else %}none{% endif %};">
+            <div style="margin-bottom: 1rem; padding: 9px 14px; border-radius: 8px; background: rgba(99, 102, 241, 0.12); border-left: 4px solid #6366f1; font-size: 0.84rem; color: var(--text-main); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                <span>
+                    <i class="fas fa-forward" style="color: #6366f1; margin-right: 6px;"></i>
+                    <b>Next Payday Preview ({{ up.payday_display }}):</b> Ready to plan next month right after finishing today's transfers.
+                </span>
+                <a href="/savingsPlan?for=next" style="font-size: 0.8rem; color: #6366f1; font-weight: 700; text-decoration: none; white-space: nowrap;">
+                    Plan {{ up.payday_date }} Savings Slider &rarr;
+                </a>
+            </div>
+            {% call render_window_panel(up, "upcoming", "upcoming-") %}
+        </div>
+        {% endif %}
 
         <!-- ================= LAST PAYDAY TAB PANEL ================= -->
         <div id="panel-last" style="display: {% if selected_tab == "last" %}block{% else %}none{% endif %};">
-            {% if last_window.cycle_yearly_bills_coverage.has_shortfall() %}
-            <div id="transfers-last-yearly-shortfall-alert"
-                 role="alert"
-                 style="background: linear-gradient(135deg, rgba(239, 68, 68, 0.16) 0%, rgba(245, 158, 11, 0.14) 100%); border: 2px solid #ef4444; border-left: 6px solid #dc2626; border-radius: 12px; padding: 1rem 1.25rem; margin-bottom: 1.25rem;">
-                <div style="font-weight: 800; font-size: 1rem; color: #f87171;">
-                    <i class="fas fa-exclamation-triangle" style="margin-right: 6px;"></i>
-                    Yearly Bill Funding Shortfall: £{{ last_window.cycle_yearly_bills_coverage.total_shortfall_formatted() }}
-                </div>
-                <ul style="margin: 8px 0 0 1.1rem; padding: 0; font-size: 0.84rem; color: var(--text-main); line-height: 1.55;">
-                    {% for item in last_window.cycle_yearly_bills_coverage.shortfall_items %}
-                    <li>
-                        <b>{{ item.name }}</b> (£{{ item.cost_formatted() }}, due {{ item.due_date }}) —
-                        <b>{{ item.account_label() }}</b> has £{{ item.available_formatted() }}
-                        <span style="color: #f87171; font-weight: 800;">(short £{{ item.shortfall_formatted() }})</span>
-                    </li>
-                    {% endfor %}
-                </ul>
-            </div>
-            {% else if last_window.cycle_yearly_bills_coverage.is_fully_covered() %}
-            <div id="transfers-last-yearly-covered-note"
-                 style="margin-bottom: 1rem; padding: 9px 14px; border-radius: 8px; background: rgba(16, 185, 129, 0.1); border-left: 4px solid #10b981; font-size: 0.84rem; color: var(--text-main);"
-                 title="{{ last_window.cycle_yearly_bills_coverage.format_tooltip() }}">
-                <i class="fas fa-check-circle" style="color: #10b981; margin-right: 6px;"></i>
-                <b>£{{ last_window.cycle_yearly_bills_coverage.total_cost_formatted() }}</b> in cycle yearly bills ({{ last_window.cycle_yearly_bills_coverage.bills_count }} bill{% if last_window.cycle_yearly_bills_coverage.bills_count != 1 %}s{% endif %}) covered by outgoing account balances.
-            </div>
-            {% endif %}
-            <!-- At a Glance KPIs -->
-            <div class="kpi-grid">
-                <div class="kpi-box">
-                    <span class="kpi-label"><i class="fas fa-coins" style="color: var(--primary, #6366f1); margin-right: 4px;"></i> Total Transferred</span>
-                    <span class="kpi-value" style="color: #38bdf8;">£{{ last_window.total_to_transfer_formatted }}</span>
-                    <span class="kpi-subtext">
-                        {% if last_window.direct_commitments_total > 0.005 %}
-                        + £{{ last_window.direct_commitments_total_formatted }} {{ last_window.direct_commitments_short_label() }} (£{{ last_window.total_commitments_formatted }} total)
-                        {% else %}
-                        {{ last_window.transfers_count }} transfer destination{% if last_window.transfers_count != 1 %}s{% endif %}
-                        {% endif %}
-                    </span>
-                </div>
-                <div class="kpi-box">
-                    <span class="kpi-label"><i class="fas fa-wallet" style="color: #10b981; margin-right: 4px;"></i> From: {{ last_window.source_account_name }}</span>
-                    <span class="kpi-value">£{{ last_window.source_account_balance_formatted }}</span>
-                    <span class="kpi-subtext">Current available balance</span>
-                </div>
-                <div class="kpi-box">
-                    <span class="kpi-label"><i class="fas fa-hourglass-half" style="color: #f59e0b; margin-right: 4px;"></i> Balance After {% if last_window.direct_commitments_total > 0.005 %}Obligations{% else %}Transfers{% endif %}</span>
-                    <span class="kpi-value" style="color: {% if last_window.source_account_remaining_balance >= 0.0 %}#10b981{% else %}#ef4444{% endif %};">
-                        £{{ last_window.source_account_remaining_balance_formatted }}
-                    </span>
-                    <span class="kpi-subtext">
-                        {% if last_window.direct_commitments_total > 0.005 %}
-                        After transfers & direct obligations
-                        {% else %}
-                        Remaining in source account
-                        {% endif %}
-                    </span>
-                </div>
-                <div class="kpi-box">
-                    <span class="kpi-label"><i class="far fa-calendar-check" style="color: #a855f7; margin-right: 4px;"></i> Last Payday Date</span>
-                    <span class="kpi-value" style="font-size: 1.15rem; font-family: inherit;">{{ last_window.payday_display }}</span>
-                    <span class="kpi-subtext">
-                        {{ -last_window.days_away }} days ago
-                    </span>
-                </div>
-            </div>
-
-            <!-- Funding & Savings Coverage Indicator -->
-            {% if last_window.show_coverage_indicator %}
-            <div class="coverage-indicator-card {% if !last_window.is_fully_covered %}coverage-shortfall{% else if last_window.coverage_badge_css == "pill-purple" %}coverage-credit{% else if last_window.coverage_badge_css == "pill-cyan" %}coverage-cyan{% else if last_window.savings_needed_to_topup > 0.005 %}coverage-partial{% else %}coverage-covered{% endif %}">
-                <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
-                    <div style="display: flex; align-items: center; gap: 12px;">
-                        <div>
-                            {% if !last_window.is_fully_covered %}
-                            <i class="fas fa-exclamation-triangle" style="color: #ef4444; font-size: 1.5rem;"></i>
-                            {% else if last_window.coverage_badge_css == "pill-purple" %}
-                            <i class="fas fa-credit-card" style="color: #c084fc; font-size: 1.5rem;"></i>
-                            {% else if last_window.coverage_badge_css == "pill-cyan" %}
-                            <i class="fas fa-money-bill-wave" style="color: #22d3ee; font-size: 1.5rem;"></i>
-                            {% else if last_window.savings_needed_to_topup > 0.005 %}
-                            <i class="fas fa-coins" style="color: #f59e0b; font-size: 1.5rem;"></i>
-                            {% else %}
-                            <i class="fas fa-check-circle" style="color: #10b981; font-size: 1.5rem;"></i>
-                            {% endif %}
-                        </div>
-                        <div>
-                            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                                <span style="font-size: 0.96rem; font-weight: 800; color: var(--text-main, #f8fafc);">
-                                    {{ last_window.coverage_title }}
-                                </span>
-                                <span class="coverage-pill {{ last_window.coverage_badge_css }}">
-                                    {% if !last_window.is_fully_covered %}
-                                    <i class="fas fa-arrow-down"></i>
-                                    {% else if last_window.coverage_badge_css == "pill-purple" %}
-                                    <i class="fas fa-credit-card"></i>
-                                    {% else if last_window.coverage_badge_css == "pill-cyan" %}
-                                    <i class="fas fa-exchange-alt"></i>
-                                    {% else if last_window.savings_needed_to_topup > 0.005 %}
-                                    <i class="fas fa-piggy-bank"></i>
-                                    {% else %}
-                                    <i class="fas fa-shield-alt"></i>
-                                    {% endif %}
-                                    {{ last_window.coverage_badge_text }}
-                                </span>
-                            </div>
-                            <div style="font-size: 0.8rem; color: var(--text-muted, #94a3b8); margin-top: 4px;">
-                                {{ last_window.coverage_description }}
-                            </div>
-                        </div>
-                    </div>
-
-                    <div style="text-align: right;">
-                        {% if last_window.direct_commitments_total > 0.005 %}
-                        <span style="font-size: 0.74rem; color: var(--text-muted, #94a3b8); display: block; text-transform: uppercase; font-weight: 700;">Total Commitments</span>
-                        <span style="font-size: 1.25rem; font-weight: 800; color: #38bdf8;">£{{ last_window.total_commitments_formatted }}</span>
-                        <span style="font-size: 0.72rem; color: var(--text-muted, #94a3b8); display: block;">£{{ last_window.total_to_transfer_formatted }} transfers + £{{ last_window.direct_commitments_total_formatted }} {{ last_window.direct_commitments_short_label() }}</span>
-                        {% else %}
-                        <span style="font-size: 0.74rem; color: var(--text-muted, #94a3b8); display: block; text-transform: uppercase; font-weight: 700;">Required Transfers</span>
-                        <span style="font-size: 1.25rem; font-weight: 800; color: #38bdf8;">£{{ last_window.total_to_transfer_formatted }}</span>
-                        {% endif %}
-                    </div>
-                </div>
-
-                {% if !last_window.outgoings_funding_plan.is_empty() %}
-                <div style="margin-top: 14px; padding-top: 12px; border-top: 1px dashed rgba(245, 158, 11, 0.25);">
-                    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
-                        <span style="font-size: 0.85rem; font-weight: 700; color: #f59e0b; display: inline-flex; align-items: center; gap: 6px;">
-                            <i class="fas fa-layer-group"></i> Liquidity Funding Waterfall: Secondary Accounts &rarr; Salary Account
-                        </span>
-                        <span style="font-size: 0.76rem; color: var(--text-muted, #94a3b8);">
-                            Prioritises liquid savings &rarr; secondary debit &rarr; available credit headroom before deficit
-                        </span>
-                    </div>
-
-                    <div style="display: flex; flex-direction: column; gap: 8px;">
-                        {% for step in last_window.outgoings_funding_plan %}
-                        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; background: rgba(15, 23, 42, 0.5); border: 1px solid rgba(245, 158, 11, 0.2); border-radius: 8px; padding: 8px 12px;">
-                            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.86rem;">
-                                {% if step.from_savings_account_type == "CREDIT" %}
-                                <span style="font-size: 0.72rem; font-weight: 700; text-transform: uppercase; background: rgba(168, 85, 247, 0.15); color: #c084fc; padding: 2px 7px; border-radius: 4px; border: 1px solid rgba(168, 85, 247, 0.3);">
-                                    Credit Step {{ loop.index }}
-                                </span>
-                                <span style="color: var(--text-muted, #94a3b8);">Absorb</span>
-                                <strong style="color: #c084fc; font-size: 0.95rem;">£{{ step.amount_formatted }}</strong>
-                                <span style="color: var(--text-muted, #94a3b8);">via headroom on</span>
-                                <span class="account-pill" style="border-color: rgba(168, 85, 247, 0.4); background: rgba(168, 85, 247, 0.08); font-size: 0.8rem;">
-                                    <i class="fas fa-credit-card" style="color: #c084fc;"></i> {{ step.from_savings_account_name }}
-                                    <span style="font-size: 0.72rem; color: #c084fc; margin-left: 3px;">(headroom: £{{ step.from_savings_account_balance_formatted }})</span>
-                                </span>
-                                {% else if step.from_savings_account_type == "DEBIT" %}
-                                <span style="font-size: 0.72rem; font-weight: 700; text-transform: uppercase; background: rgba(6, 182, 212, 0.15); color: #22d3ee; padding: 2px 7px; border-radius: 4px; border: 1px solid rgba(6, 182, 212, 0.3);">
-                                    Debit Sweep {{ loop.index }}
-                                </span>
-                                <span style="color: var(--text-muted, #94a3b8);">Transfer</span>
-                                <strong style="color: #22d3ee; font-size: 0.95rem;">£{{ step.amount_formatted }}</strong>
-                                <span style="color: var(--text-muted, #94a3b8);">from</span>
-                                <span class="account-pill" style="border-color: rgba(6, 182, 212, 0.4); background: rgba(6, 182, 212, 0.08); font-size: 0.8rem;">
-                                    <i class="fas fa-money-bill-wave" style="color: #22d3ee;"></i> {{ step.from_savings_account_name }}
-                                    <span style="font-size: 0.72rem; color: #22d3ee; margin-left: 3px;">(bal: £{{ step.from_savings_account_balance_formatted }})</span>
-                                </span>
-                                <i class="fas fa-arrow-right" style="color: #22d3ee; font-size: 0.78rem;"></i>
-                                <span style="color: var(--text-muted, #94a3b8);">into</span>
-                                <span class="account-pill" style="border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.08); font-size: 0.8rem;">
-                                    <i class="fas fa-wallet" style="color: #38bdf8;"></i> {{ step.to_debit_account_name }}
-                                </span>
-                                {% else %}
-                                <span style="font-size: 0.72rem; font-weight: 700; text-transform: uppercase; background: rgba(245, 158, 11, 0.15); color: #f59e0b; padding: 2px 7px; border-radius: 4px; border: 1px solid rgba(245, 158, 11, 0.3);">
-                                    Savings Step {{ loop.index }}
-                                </span>
-                                <span style="color: var(--text-muted, #94a3b8);">Transfer</span>
-                                <strong style="color: #38bdf8; font-size: 0.95rem;">£{{ step.amount_formatted }}</strong>
-                                <span style="color: var(--text-muted, #94a3b8);">from</span>
-                                <span class="account-pill" style="border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.08); font-size: 0.8rem;">
-                                    <i class="fas fa-piggy-bank" style="color: #f59e0b;"></i> {{ step.from_savings_account_name }}
-                                    <span style="font-size: 0.72rem; color: #f59e0b; margin-left: 3px;">(bal: £{{ step.from_savings_account_balance_formatted }})</span>
-                                </span>
-                                <i class="fas fa-arrow-right" style="color: #f59e0b; font-size: 0.78rem;"></i>
-                                <span style="color: var(--text-muted, #94a3b8);">into</span>
-                                <span class="account-pill" style="border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.08); font-size: 0.8rem;">
-                                    <i class="fas fa-wallet" style="color: #38bdf8;"></i> {{ step.to_debit_account_name }}
-                                </span>
-                                {% endif %}
-                            </div>
-                            <div style="display: flex; align-items: center; gap: 8px;">
-                                <span style="font-size: 0.76rem; color: var(--text-muted, #94a3b8);">
-                                    {{ step.for_outgoings_summary }}
-                                </span>
-                                <button type="button" class="btn-copy-amt" data-offline-allowed="true" style="padding: 2px 8px; font-size: 0.72rem;" onclick="copyTransferAmount('{{ step.amount_formatted }}', this)">
-                                    <i class="fas fa-copy"></i> Copy £{{ step.amount_formatted }}
-                                </button>
-                            </div>
-                        </div>
-                        {% endfor %}
-                    </div>
-                </div>
-                {% endif %}
-            </div>
-            {% endif %}
-
-            <!-- Direct Bills, Overdraft & Monthly Pot Retained Directly in Incoming Account -->
-            {% if last_window.has_direct_commitments() %}
-            <div style="margin-bottom: 2rem;">
-                <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                        <span style="display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 6px; background: rgba(16, 185, 129, 0.15); color: #10b981; font-size: 0.9rem;">
-                            <i class="fas fa-receipt"></i>
-                        </span>
-                        <h3 style="margin: 0; font-size: 1.1rem; font-weight: 800; color: var(--text-main, #f8fafc);">
-                            {{ last_window.direct_commitments_heading() }} on {{ last_window.source_account_name }} ({{ last_window.direct_commitments_count }})
-                        </h3>
-                    </div>
-                    <span style="font-size: 0.85rem; font-weight: 800; color: #10b981; background: rgba(16, 185, 129, 0.12); padding: 4px 10px; border-radius: 6px; border: 1px solid rgba(16, 185, 129, 0.25);">
-                        Total Direct Commitments: £{{ last_window.direct_commitments_total_formatted }}
-                    </span>
-                </div>
-
-                <div style="font-size: 0.8rem; color: var(--text-muted, #94a3b8); margin-bottom: 12px; background: rgba(15, 23, 42, 0.5); padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border-color, #334155); display: flex; align-items: center; gap: 8px;">
-                    <i class="fas fa-info-circle" style="color: #38bdf8;"></i>
-                    <span>
-                        Debited straight from or retained in <strong>{{ last_window.source_account_name }}</strong> (standing orders, direct debits, overdraft reserve &amp; monthly pot allowances). No inter-account transfer is needed, but £{{ last_window.direct_commitments_total_formatted }} must stay in this account.
-                    </span>
-                </div>
-
-                <div style="display: flex; flex-direction: column; gap: 10px;">
-                    {% for item in last_window.direct_outgoings_items %}
-                    <div class="transfer-card" id="card-last-{{ item.id }}" data-item-id="{{ item.id }}" data-window="last">
-                        <div class="transfer-card-header">
-                            <div style="display: flex; align-items: center; gap: 8px;">
-                                <label class="transfer-chk-box" title="Mark bill as tracked/paid" onclick="event.stopPropagation();">
-                                    <input type="checkbox" id="chk-last-{{ item.id }}" onchange="toggleTransferDone('last', '{{ item.id }}')">
-                                    <span class="transfer-chk-mark"><i class="fas fa-check"></i></span>
-                                </label>
-                                <h4 class="transfer-title">
-                                    {{ item.name }}
-                                </h4>
-                            </div>
-                            <span class="badge-transfer-type" style="background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.35);">
-                                <i class="fas fa-receipt"></i> Direct Debit / Bill
-                            </span>
-                        </div>
-
-                        <div class="transfer-flow-row">
-                            <span>Account:</span>
-                            <span class="account-pill"><i class="fas fa-wallet" style="color: #10b981;"></i> {{ item.account_name }}</span>
-                            <span style="margin-left: 10px; color: var(--text-muted, #94a3b8);">Due:</span>
-                            <span class="account-pill" style="border-color: rgba(56, 189, 248, 0.4);"><i class="far fa-calendar-alt" style="color: #38bdf8;"></i> {{ item.due_date }}</span>
-                        </div>
-
-                        <div class="transfer-stats-grid">
-                            <div>
-                                <span class="stat-item-label">Bill Amount</span>
-                                <div class="stat-item-val" style="color: #10b981; font-size: 1.15rem;">£{{ item.cost_formatted }}</div>
-                            </div>
-                            <div>
-                                <span class="stat-item-label">Payment Method</span>
-                                <div class="stat-item-val" style="font-size: 0.9rem; color: var(--text-muted, #94a3b8);">Direct Debit / Standing Order</div>
-                            </div>
-                        </div>
-
-                        <!-- Stacked Action Bar -->
-                        <div class="transfer-actions-bar">
-                            <span style="font-size: 0.78rem; color: var(--text-muted, #94a3b8);">
-                                Debited straight from {{ item.account_name }} on {{ item.due_date }}
-                            </span>
-                            <div style="display: flex; gap: 8px; align-items: center;">
-                                <button type="button" class="btn-copy-amt" data-offline-allowed="true" onclick="copyTransferAmount('{{ item.cost_formatted }}', this)">
-                                    <i class="fas fa-copy"></i> Copy £{{ item.cost_formatted }}
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                    {% endfor %}
-
-                    {% if let Some(overdraft) = last_window.direct_overdraft_item %}
-                    <div class="transfer-card" id="card-last-{{ overdraft.id }}" data-item-id="{{ overdraft.id }}" data-window="last">
-                        <div class="transfer-card-header">
-                            <div style="display: flex; align-items: center; gap: 8px;">
-                                <label class="transfer-chk-box" title="Mark overdraft reserve as tracked" onclick="event.stopPropagation();">
-                                    <input type="checkbox" id="chk-last-{{ overdraft.id }}" onchange="toggleTransferDone('last', '{{ overdraft.id }}')">
-                                    <span class="transfer-chk-mark"><i class="fas fa-check"></i></span>
-                                </label>
-                                <h4 class="transfer-title">
-                                    {{ overdraft.name }}
-                                </h4>
-                            </div>
-                            <span class="badge-transfer-type" style="background: rgba(245, 158, 11, 0.15); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.35);">
-                                <i class="fas fa-shield-alt"></i> {% if overdraft.priority > 0 %}Savings Plan Priority #{{ overdraft.priority }} (Debt Payoff){% else %}Overdraft Buffer / Clearance{% endif %}
-                            </span>
-                        </div>
-
-                        <div class="transfer-flow-row">
-                            <span>Account:</span>
-                            <span class="account-pill"><i class="fas fa-wallet" style="color: #f59e0b;"></i> {{ last_window.source_account_name }}</span>
-                            <span style="margin-left: 10px; color: var(--text-muted, #94a3b8);">Current Balance:</span>
-                            <span class="account-pill" style="border-color: rgba(239, 68, 68, 0.4); color: #ef4444;"><i class="fas fa-exclamation-circle"></i> £{{ overdraft.current_balance_formatted }}</span>
-                        </div>
-
-                        <div class="transfer-stats-grid">
-                            <div>
-                                <span class="stat-item-label">Payoff / Reserve Amount</span>
-                                <div class="stat-item-val" style="color: #f59e0b; font-size: 1.15rem;">£{{ overdraft.amount_formatted }}</div>
-                            </div>
-                            <div>
-                                <span class="stat-item-label">Action</span>
-                                <div class="stat-item-val" style="font-size: 0.9rem; color: var(--text-muted, #94a3b8);">Retained in {{ last_window.source_account_name }}</div>
-                            </div>
-                        </div>
-
-                        <!-- Stacked Action Bar -->
-                        <div class="transfer-actions-bar">
-                            <span style="font-size: 0.78rem; color: var(--text-muted, #94a3b8);">
-                                Retained in {{ last_window.source_account_name }} to pay down overdraft balance
-                            </span>
-                            <div style="display: flex; gap: 8px; align-items: center;">
-                                <button type="button" class="btn-copy-amt" data-offline-allowed="true" onclick="copyTransferAmount('{{ overdraft.amount_formatted }}', this)">
-                                    <i class="fas fa-copy"></i> Copy £{{ overdraft.amount_formatted }}
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                    {% endif %}
-
-                    {% for item in last_window.direct_pot_items %}
-                    <div class="transfer-card" id="card-last-{{ item.id }}" data-item-id="{{ item.id }}" data-window="last">
-                        <div class="transfer-card-header">
-                            <div style="display: flex; align-items: center; gap: 8px;">
-                                <label class="transfer-chk-box" title="Mark monthly pot allowance as tracked" onclick="event.stopPropagation();">
-                                    <input type="checkbox" id="chk-last-{{ item.id }}" onchange="toggleTransferDone('last', '{{ item.id }}')">
-                                    <span class="transfer-chk-mark"><i class="fas fa-check"></i></span>
-                                </label>
-                                <h4 class="transfer-title">
-                                    {{ item.title }}
-                                </h4>
-                            </div>
-                            <span class="badge-transfer-type" style="background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.35);">
-                                <i class="fas fa-shopping-basket"></i> Monthly Pot (Retained)
-                            </span>
-                        </div>
-
-                        <div class="transfer-flow-row">
-                            <span>Account:</span>
-                            <span class="account-pill" style="border-color: rgba(16, 185, 129, 0.4);"><i class="fas fa-wallet" style="color: #10b981;"></i> {{ item.account_name }}</span>
-                        </div>
-
-                        <div class="transfer-stats-grid">
-                            <div>
-                                <span class="stat-item-label">Pot Allowance</span>
-                                <div class="stat-item-val" style="color: #10b981; font-size: 1.15rem;">£{{ item.amount_formatted }}</div>
-                            </div>
-                            <div>
-                                <span class="stat-item-label">Action</span>
-                                <div class="stat-item-val" style="font-size: 0.9rem; color: var(--text-muted, #94a3b8);">Retained in {{ item.account_name }}</div>
-                            </div>
-                        </div>
-
-                        <!-- Stacked Action Bar -->
-                        <div class="transfer-actions-bar">
-                            <span style="font-size: 0.78rem; color: var(--text-muted, #94a3b8);">
-                                {{ item.description }}
-                            </span>
-                            <div style="display: flex; gap: 8px; align-items: center;">
-                                <button type="button" class="btn-copy-amt" data-offline-allowed="true" onclick="copyTransferAmount('{{ item.amount_formatted }}', this)">
-                                    <i class="fas fa-copy"></i> Copy £{{ item.amount_formatted }}
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                    {% endfor %}
-                </div>
-            </div>
-            {% endif %}
-
-            <!-- Itemized Transfer Cards -->
-            <div style="margin-bottom: 1rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-                <h3 style="margin: 0; font-size: 1.1rem; font-weight: 800; color: var(--text-main, #f8fafc);">
-                    Last Payday Transfers ({{ last_window.transfers_count }})
-                </h3>
-                <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-                    <span id="last-checked-summary" style="font-size: 0.8rem; color: #10b981; font-weight: 700; display: none;"></span>
-                    <button type="button" id="last-clear-btn" class="btn-clear-checks" data-offline-allowed="true" onclick="clearAllChecks('last')" style="display: none;" title="Clear all ticks for last payday">
-                        <i class="fas fa-undo-alt"></i> Clear all checks
-                    </button>
-                    <span style="font-size: 0.8rem; color: var(--text-muted, #94a3b8);">
-                        Historical allocations for last payday cycle
-                    </span>
-                </div>
-            </div>
-
-            {% if last_window.items.is_empty() %}
-            <div style="background: var(--card-bg, #1e293b); border: 1px dashed var(--border-color, #334155); border-radius: 12px; padding: 2.5rem; text-align: center; color: var(--text-muted, #94a3b8);">
-                <i class="fas fa-check-circle fa-2x" style="color: #10b981; margin-bottom: 10px;"></i>
-                <p style="margin: 0; font-size: 0.95rem;">No historical transfer targets found for last payday.</p>
-            </div>
-            {% else %}
-            <div id="transfer-cards-container-last">
-                {% if !last_window.outgoings_items.is_empty() %}
-                <div style="margin-bottom: 2rem;">
-                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
-                        <span style="display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 6px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; font-size: 0.9rem;">
-                            <i class="fas fa-file-invoice-dollar"></i>
-                        </span>
-                        <h4 style="margin: 0; font-size: 1.05rem; font-weight: 800; color: var(--text-main, #f8fafc);">
-                            Account Outgoings Cover ({{ last_window.outgoings_items.len() }})
-                        </h4>
-                        <span style="font-size: 0.78rem; color: var(--text-muted, #94a3b8);">
-                            • Funds needed in other accounts to pay upcoming bills
-                        </span>
-                    </div>
-
-                    {% for item in last_window.outgoings_items %}
-                    <div class="transfer-card" id="card-last-{{ item.id }}" data-item-id="{{ item.id }}" data-window="last">
-                        <div class="transfer-card-header">
-                            <div style="display: flex; align-items: center; gap: 8px;">
-                                <label class="transfer-chk-box" title="Mark transfer as completed" onclick="event.stopPropagation();">
-                                    <input type="checkbox" id="chk-last-{{ item.id }}" onchange="toggleTransferDone('last', '{{ item.id }}')">
-                                    <span class="transfer-chk-mark"><i class="fas fa-check"></i></span>
-                                </label>
-                                <h4 class="transfer-title">
-                                    {{ item.title }}
-                                </h4>
-                            </div>
-                            <span class="badge-transfer-type badge-outgoings">
-                                <i class="fas fa-file-invoice-dollar"></i> Outgoings Cover
-                            </span>
-                        </div>
-
-                        <div class="transfer-flow-row">
-                            <span>From:</span>
-                            <span class="account-pill"><i class="fas fa-university"></i> {{ item.source_account_name }}</span>
-                            <i class="fas fa-arrow-right" style="color: var(--primary, #6366f1);"></i>
-                            <span>To:</span>
-                            <span class="account-pill" style="border-color: rgba(56, 189, 248, 0.4);"><i class="fas fa-wallet" style="color: #38bdf8;"></i> {{ item.destination_account_name }}</span>
-                        </div>
-
-                        <div class="transfer-stats-grid">
-                            <div>
-                                <span class="stat-item-label">Amount Transferred</span>
-                                <div class="stat-item-val" style="color: #38bdf8; font-size: 1.15rem;">£{{ item.amount_formatted }}</div>
-                            </div>
-                            {% if let Some(dest_bal) = item.current_destination_balance_formatted %}
-                            <div>
-                                <span class="stat-item-label">Account Balance</span>
-                                <div class="stat-item-val">£{{ dest_bal }}</div>
-                            </div>
-                            {% endif %}
-                            <div>
-                                <span class="stat-item-label">Total Outgoings</span>
-                                <div class="stat-item-val">£{{ item.amount_formatted }}</div>
-                            </div>
-                        </div>
-
-                        {% if !item.breakdown.is_empty() %}
-                        <div style="margin-bottom: 10px;">
-                            <button type="button" class="breakdown-toggle-btn" data-offline-allowed="true" onclick="toggleBreakdown('last-{{ item.id }}')">
-                                <i class="fas fa-chevron-down" id="icon-last-{{ item.id }}"></i> View {{ item.breakdown.len() }} outgoing{% if item.breakdown.len() != 1 %}s{% endif %} covered
-                            </button>
-                            <div id="breakdown-last-{{ item.id }}" style="display: none; background: var(--card-bg-subtle, #0f172a); border: 1px solid var(--border-color, #334155); border-radius: 6px; padding: 6px 10px; margin-top: 6px;">
-                                <table class="breakdown-table">
-                                    <thead>
-                                        <tr>
-                                            <th>Outgoing Name</th>
-                                            <th>Cost</th>
-                                            <th>Due Day</th>
-                                            <th>Amount</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {% for b in item.breakdown %}
-                                        <tr>
-                                            <td><strong>{{ b.name }}</strong></td>
-                                            <td>£{{ b.cost_formatted }}</td>
-                                            <td>{{ b.due_date }}</td>
-                                            <td style="color: #38bdf8; font-weight: 700;">£{{ b.monthly_saving_formatted }}</td>
-                                        </tr>
-                                        {% endfor %}
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
-                        {% endif %}
-
-                        <!-- Stacked Action Bar -->
-                        <div class="transfer-actions-bar">
-                            <span style="font-size: 0.78rem; color: var(--text-muted, #94a3b8);">
-                                {{ item.description }}
-                            </span>
-                            <div style="display: flex; gap: 8px; align-items: center;">
-                                <button type="button" class="btn-copy-amt" data-offline-allowed="true" onclick="copyTransferAmount('{{ item.amount_formatted }}', this)">
-                                    <i class="fas fa-copy"></i> Copy £{{ item.amount_formatted }}
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                    {% endfor %}
-                </div>
-                {% endif %}
-
-                {% if !last_window.pot_items.is_empty() %}
-                <div style="margin-bottom: 2rem;">
-                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
-                        <span style="display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 6px; background: rgba(16, 185, 129, 0.15); color: #10b981; font-size: 0.9rem;">
-                            <i class="fas fa-shopping-basket"></i>
-                        </span>
-                        <h4 style="margin: 0; font-size: 1.05rem; font-weight: 800; color: var(--text-main, #f8fafc);">
-                            Monthly Pot Transfers ({{ last_window.pot_items.len() }})
-                        </h4>
-                        <span style="font-size: 0.78rem; color: var(--text-muted, #94a3b8);">
-                            • Living allowance & designated spending accounts (MAX / mo)
-                        </span>
-                    </div>
-
-                    {% for item in last_window.pot_items %}
-                    <div class="transfer-card" id="card-last-{{ item.id }}" data-item-id="{{ item.id }}" data-window="last">
-                        <div class="transfer-card-header">
-                            <div style="display: flex; align-items: center; gap: 8px;">
-                                <label class="transfer-chk-box" title="Mark transfer as completed" onclick="event.stopPropagation();">
-                                    <input type="checkbox" id="chk-last-{{ item.id }}" onchange="toggleTransferDone('last', '{{ item.id }}')">
-                                    <span class="transfer-chk-mark"><i class="fas fa-check"></i></span>
-                                </label>
-                                <h4 class="transfer-title">
-                                    {{ item.title }}
-                                </h4>
-                            </div>
-                            <span class="badge-transfer-type" style="background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.35);">
-                                <i class="fas fa-shopping-basket"></i> Monthly Pot
-                            </span>
-                        </div>
-
-                        <div class="transfer-flow-row">
-                            <span>From:</span>
-                            <span class="account-pill"><i class="fas fa-university"></i> {{ item.source_account_name }}</span>
-                            <i class="fas fa-arrow-right" style="color: var(--primary, #6366f1);"></i>
-                            <span>To:</span>
-                            <span class="account-pill" style="border-color: rgba(16, 185, 129, 0.4);"><i class="fas fa-wallet" style="color: #10b981;"></i> {{ item.destination_account_name }}</span>
-                        </div>
-
-                        <div class="transfer-stats-grid">
-                            <div>
-                                <span class="stat-item-label">Amount Transferred</span>
-                                <div class="stat-item-val" style="color: #38bdf8; font-size: 1.15rem;">£{{ item.amount_formatted }}</div>
-                            </div>
-                            {% if let Some(dest_bal) = item.current_destination_balance_formatted %}
-                            <div>
-                                <span class="stat-item-label">Account Balance</span>
-                                <div class="stat-item-val">£{{ dest_bal }}</div>
-                            </div>
-                            {% endif %}
-                            <div>
-                                <span class="stat-item-label">Pot Allowance</span>
-                                <div class="stat-item-val">£{{ item.amount_formatted }}</div>
-                            </div>
-                        </div>
-
-                        <!-- Stacked Action Bar -->
-                        <div class="transfer-actions-bar">
-                            <span style="font-size: 0.78rem; color: var(--text-muted, #94a3b8);">
-                                {{ item.description }}
-                            </span>
-                            <div style="display: flex; gap: 8px; align-items: center;">
-                                <button type="button" class="btn-copy-amt" data-offline-allowed="true" onclick="copyTransferAmount('{{ item.amount_formatted }}', this)">
-                                    <i class="fas fa-copy"></i> Copy £{{ item.amount_formatted }}
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                    {% endfor %}
-                </div>
-                {% endif %}
-
-                {% if !last_window.savings_items.is_empty() %}
-                <div style="margin-bottom: 1rem;">
-                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
-                        <span style="display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 6px; background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 0.9rem;">
-                            <i class="fas fa-piggy-bank"></i>
-                        </span>
-                        <h4 style="margin: 0; font-size: 1.05rem; font-weight: 800; color: var(--text-main, #f8fafc);">
-                            Savings & Sinking Fund Transfers ({{ last_window.savings_items.len() }})
-                        </h4>
-                        <span style="font-size: 0.78rem; color: var(--text-muted, #94a3b8);">
-                            • Savings plan goals & MonMon calculated annual bills reserve
-                        </span>
-                    </div>
-
-                    {% for item in last_window.savings_items %}
-                    <div class="transfer-card" id="card-last-{{ item.id }}" data-item-id="{{ item.id }}" data-window="last">
-                        <div class="transfer-card-header">
-                            <div style="display: flex; align-items: center; gap: 8px;">
-                                <label class="transfer-chk-box" title="Mark transfer as completed" onclick="event.stopPropagation();">
-                                    <input type="checkbox" id="chk-last-{{ item.id }}" onchange="toggleTransferDone('last', '{{ item.id }}')">
-                                    <span class="transfer-chk-mark"><i class="fas fa-check"></i></span>
-                                </label>
-                                <h4 class="transfer-title">
-                                    {{ item.title }}
-                                </h4>
-                            </div>
-                            <span class="badge-transfer-type {% if item.category == "YEARLY_BILLS_AUTOSAVE" %}badge-sinking{% else %}badge-savings{% endif %}">
-                                {% if item.category == "YEARLY_BILLS_AUTOSAVE" %}
-                                <i class="fas fa-shield-alt"></i> MonMon Calculated Reserve
-                                {% else %}
-                                <i class="fas fa-bullseye"></i> Savings Target
-                                {% endif %}
-                            </span>
-                        </div>
-
-                        <div class="transfer-flow-row">
-                            <span>From:</span>
-                            <span class="account-pill"><i class="fas fa-university"></i> {{ item.source_account_name }}</span>
-                            <i class="fas fa-arrow-right" style="color: var(--primary, #6366f1);"></i>
-                            <span>To:</span>
-                            <span class="account-pill" style="border-color: rgba(99, 102, 241, 0.4);"><i class="fas fa-piggy-bank" style="color: var(--primary, #6366f1);"></i> {{ item.destination_account_name }}</span>
-                        </div>
-
-                        <div class="transfer-stats-grid">
-                            <div>
-                                <span class="stat-item-label">Amount Transferred</span>
-                                <div class="stat-item-val" style="color: #38bdf8; font-size: 1.15rem;">£{{ item.amount_formatted }}</div>
-                            </div>
-                            {% if let Some(dest_bal) = item.current_destination_balance_formatted %}
-                            <div>
-                                <span class="stat-item-label">Current Balance</span>
-                                <div class="stat-item-val">£{{ dest_bal }}</div>
-                            </div>
-                            {% endif %}
-                            {% if let Some(tgt) = item.target_amount_formatted %}
-                            <div>
-                                <span class="stat-item-label">Goal Target</span>
-                                <div class="stat-item-val">£{{ tgt }}</div>
-                            </div>
-                            {% endif %}
-                            {% if let Some(prog) = item.progress_pct %}
-                            <div>
-                                <span class="stat-item-label">Progress</span>
-                                <div class="stat-item-val" style="color: #10b981;">{{ prog }}%</div>
-                            </div>
-                            {% endif %}
-                        </div>
-
-                        <!-- Stacked Action Bar -->
-                        <div class="transfer-actions-bar">
-                            <span style="font-size: 0.78rem; color: var(--text-muted, #94a3b8);">
-                                {{ item.description }}
-                            </span>
-                            <div style="display: flex; gap: 8px; align-items: center;">
-                                <button type="button" class="btn-copy-amt" data-offline-allowed="true" onclick="copyTransferAmount('{{ item.amount_formatted }}', this)">
-                                    <i class="fas fa-copy"></i> Copy £{{ item.amount_formatted }}
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                    {% endfor %}
-                </div>
-                {% endif %}
-            </div>
-            {% endif %}
+            {% call render_window_panel(last_window, "last", "last-") %}
         </div>
     </main>
 

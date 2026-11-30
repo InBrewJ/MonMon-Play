@@ -88,10 +88,25 @@
     <div class="deck-layout-grid">
         <!-- Active Savings Plan Summary & Slider -->
         <div class="w3-card w3-padding w3-margin-bottom deck-card" id="savings-plan-{{ plan.id }}" style="border-radius: 8px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; border-bottom: 1px solid var(--border-color); padding-bottom: 0.75rem;">
-                <div>
-                    <span class="badge-pill" style="background: var(--primary-light); color: var(--primary); font-weight: 700; margin-right: 6px;">ACTIVE PLAN</span>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; border-bottom: 1px solid var(--border-color); padding-bottom: 0.75rem; flex-wrap: wrap; gap: 10px;">
+                <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 8px;">
+                    <span class="badge-pill" style="background: var(--primary-light); color: var(--primary); font-weight: 700;">ACTIVE PLAN</span>
                     <strong style="font-size: 1.1rem;">{{ plan.name }}</strong>
+                    {% if plan.is_payday_today %}
+                    <div id="payday-planning-switcher" style="display: inline-flex; align-items: center; gap: 4px; background: var(--card-bg-subtle); border: 1px solid var(--border-color); border-radius: 999px; padding: 3px; font-size: 0.78rem; margin-left: 6px;">
+                        <span style="padding: 0 6px; color: var(--text-muted); font-weight: 600;">Plan for:</span>
+                        <a href="/savingsPlan"
+                           id="btn-plan-for-today"
+                           style="padding: 4px 10px; border-radius: 999px; text-decoration: none; font-weight: 700; {% if !plan.planning_for_next_payday %}background: var(--primary); color: #fff;{% else %}color: var(--text-muted);{% endif %}">
+                            🎉 Today ({{ plan.today_payday_label }})
+                        </a>
+                        <a href="/savingsPlan?for=next"
+                           id="btn-plan-for-next"
+                           style="padding: 4px 10px; border-radius: 999px; text-decoration: none; font-weight: 700; {% if plan.planning_for_next_payday %}background: var(--primary); color: #fff;{% else %}color: var(--text-muted);{% endif %}">
+                            <i class="fas fa-forward" style="font-size: 0.7rem; margin-right: 3px;"></i>Next Payday ({{ plan.next_payday_label }})
+                        </a>
+                    </div>
+                    {% endif %}
                 </div>
                 <div>
                     <button type="button"
@@ -105,6 +120,19 @@
                     </button>
                 </div>
             </div>
+
+            {% if plan.planning_for_next_payday %}
+            <div id="planning-next-payday-banner"
+                 style="margin-bottom: 1rem; padding: 9px 14px; border-radius: 8px; background: rgba(99, 102, 241, 0.12); border-left: 4px solid #6366f1; font-size: 0.84rem; color: var(--text-main); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                <span>
+                    <i class="fas fa-forward" style="color: #6366f1; margin-right: 6px;"></i>
+                    <b>Planning Next Payday ({{ plan.next_payday_label }}):</b> Yearly Bills Reserve &amp; slider cap are calculated from <b>{{ plan.next_payday_label }}</b> onward — ideal right after finishing today's transfers.
+                </span>
+                <a href="/transfers?tab=upcoming" style="font-size: 0.8rem; color: #6366f1; font-weight: 700; text-decoration: none; white-space: nowrap;">
+                    Preview {{ plan.next_payday_label }} Transfers &rarr;
+                </a>
+            </div>
+            {% endif %}
 
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin-bottom: 1.25rem;">
                 <div class="metric-box" id="plan-incoming-total" data-incoming="{{ plan.incoming_total }}">
@@ -307,6 +335,7 @@
                 <form method="POST" action="/savingsPlan/updatePercentage" style="margin-top: 0.75rem; display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
                     <input type="hidden" name="planId" value="{{ plan.id }}">
                     <input type="hidden" name="savingsPercentage" id="savingsPercentageInput" value="{{ plan.savings_percentage }}">
+                    <input type="hidden" name="planFor" value="{% if plan.planning_for_next_payday %}next{% else %}today{% endif %}">
                     <button type="submit" class="w3-button w3-round w3-small" style="background: var(--primary); color: #fff;">
                         <i class="fas fa-check"></i> Save Target Percentage
                     </button>
