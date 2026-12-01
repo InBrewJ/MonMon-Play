@@ -270,3 +270,34 @@ describe('/myOutgoings tab sorting and Today divider positioning', () => {
     ]);
   });
 });
+
+describe('/myOutgoings Yearly Bills Reserve (i) tooltip direction and contrast', () => {
+  it('opens upwards, prevents table overflow clipping, and defines high-contrast dark and light themes', () => {
+    const html = fs.readFileSync(TEMPLATE_PATH, 'utf8');
+    const styleMatch = html.match(/<style>([\s\S]*?)<\/style>/);
+    assert.ok(styleMatch, 'outgoings.html must include a <style> block');
+    const css = styleMatch[1];
+
+    // 1. Must open upwards (bottom: calc(100% + ...)), never downwards (top: calc(100% + ...))
+    assert.match(css, /\.yearly-tooltip-popover\s*\{[^}]*bottom:\s*calc\(100%\s*\+\s*\d+px\)/);
+    assert.match(css, /\.yearly-tooltip-popover\s*\{[^}]*top:\s*auto/);
+    assert.doesNotMatch(css, /\.yearly-tooltip-popover\s*\{[^}]*top:\s*calc\(100%/);
+
+    // 2. Must override .w3-table { overflow: hidden } so upward tooltip is never clipped
+    assert.match(css, /#outgoings-table\s*\{[^}]*overflow:\s*visible/);
+
+    // 3. Must not rely on undefined CSS vars (--text-color, --text-heading) that broke dark mode legibility
+    assert.doesNotMatch(css, /--text-color\b/);
+    assert.doesNotMatch(css, /--text-heading\b/);
+
+    // 4. Must define explicit light-mode theme overrides alongside high-contrast dark defaults
+    assert.match(css, /:root\[data-theme="light"\]\s+\.yearly-tooltip-popover/);
+    assert.match(css, /:root\[data-theme="light"\]\s+\.yearly-tooltip-header/);
+    assert.match(css, /:root\[data-theme="light"\]\s+\.yearly-tooltip-item-saving/);
+    assert.match(css, /:root\[data-theme="light"\]\s+\.yearly-tooltip-footer-amount/);
+
+    // 5. Tooltip markup must use themed classes rather than low-contrast hardcoded inline colors
+    assert.ok(html.includes('class="yearly-tooltip-funded"'), 'Funded label must use themed class');
+    assert.ok(html.includes('class="yearly-tooltip-footer-amount"'), 'Footer amount must use themed class');
+  });
+});
