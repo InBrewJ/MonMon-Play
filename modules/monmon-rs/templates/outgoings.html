@@ -857,6 +857,65 @@
                 grp.style.display = 'none';
             }
         }
+        function isItemInCurrentCycleGroup(el) {
+            var isYearly = el.getAttribute('data-is-yearly') === 'true';
+            var isDueNow = el.getAttribute('data-is-due-now') === 'true';
+            var isPaused = el.getAttribute('data-is-paused') === 'true';
+            return !isYearly || (isDueNow && !isPaused);
+        }
+        function sortOutgoingsInContainer(container, itemSelector, tab) {
+            if (!container) return;
+            var items = Array.prototype.slice.call(container.querySelectorAll(itemSelector));
+            if (items.length <= 1) return;
+            items.sort(function(a, b) {
+                var aMonth = parseInt(a.getAttribute('data-outgoing-month'), 10) || 0;
+                var bMonth = parseInt(b.getAttribute('data-outgoing-month'), 10) || 0;
+                var aNominalDay = parseInt(a.getAttribute('data-outgoing-day'), 10) || 0;
+                var bNominalDay = parseInt(b.getAttribute('data-outgoing-day'), 10) || 0;
+                var aEffDay = parseInt(a.getAttribute('data-effective-day') || a.getAttribute('data-outgoing-day'), 10) || 0;
+                var bEffDay = parseInt(b.getAttribute('data-effective-day') || b.getAttribute('data-outgoing-day'), 10) || 0;
+                var aId = parseInt(a.getAttribute('data-outgoing-id'), 10) || 0;
+                var bId = parseInt(b.getAttribute('data-outgoing-id'), 10) || 0;
+
+                if (tab === 'yearly') {
+                    if (aMonth !== bMonth) return aMonth - bMonth;
+                    if (aNominalDay !== bNominalDay) return aNominalDay - bNominalDay;
+                    return aId - bId;
+                }
+
+                var aInCurrent = isItemInCurrentCycleGroup(a);
+                var bInCurrent = isItemInCurrentCycleGroup(b);
+                if (aInCurrent !== bInCurrent) {
+                    return aInCurrent ? -1 : 1;
+                }
+                if (aInCurrent) {
+                    if (aEffDay !== bEffDay) return aEffDay - bEffDay;
+                    if (aNominalDay !== bNominalDay) return aNominalDay - bNominalDay;
+                    var aIsYearly = a.getAttribute('data-is-yearly') === 'true' ? 1 : 0;
+                    var bIsYearly = b.getAttribute('data-is-yearly') === 'true' ? 1 : 0;
+                    if (aIsYearly !== bIsYearly) return aIsYearly - bIsYearly;
+                    return aId - bId;
+                }
+                if (aMonth !== bMonth) return aMonth - bMonth;
+                if (aNominalDay !== bNominalDay) return aNominalDay - bNominalDay;
+                return aId - bId;
+            });
+            for (var i = 0; i < items.length; i++) {
+                container.appendChild(items[i]);
+            }
+        }
+        function sortOutgoingsForTab(tab) {
+            sortOutgoingsInContainer(
+                document.querySelector('#outgoings-table tbody'),
+                'tr.outgoing-row',
+                tab
+            );
+            sortOutgoingsInContainer(
+                document.querySelector('.mobile-cards-view'),
+                '.outgoing-card',
+                tab
+            );
+        }
         function positionTodayDividerInContainer(container, divider, itemSelector, tab) {
             if (!container || !divider) return;
             var todayDay = parseInt(divider.getAttribute('data-today-day'), 10) || 1;
@@ -876,7 +935,7 @@
             var insertBeforeEl = null;
             for (var i = 0; i < visibleItems.length; i++) {
                 var item = visibleItems[i];
-                var isYearly = item.getAttribute('data-is-yearly') === 'true';
+                var inCurrentGroup = isItemInCurrentCycleGroup(item);
                 var itemMonth = parseInt(item.getAttribute('data-outgoing-month'), 10) || 0;
                 var itemDay = parseInt(item.getAttribute('data-effective-day') || item.getAttribute('data-outgoing-day'), 10) || 0;
                 if (tab === 'yearly') {
@@ -885,7 +944,7 @@
                         break;
                     }
                 } else {
-                    if (isYearly && tab === 'all') {
+                    if (!inCurrentGroup && (tab === 'all' || tab === 'paused')) {
                         insertBeforeEl = item;
                         break;
                     }
@@ -952,6 +1011,7 @@
                     el.style.display = '';
                 }
             });
+            sortOutgoingsForTab(normalized);
             positionTodayDividers(normalized);
             syncTabLinksAndForms(normalized);
 

@@ -181,19 +181,22 @@ impl OutgoingViewDto {
 
 pub fn sort_outgoings_view_dtos(dtos: &mut [OutgoingViewDto]) {
     dtos.sort_by(|a, b| {
-        match (a.is_yearly, b.is_yearly) {
-            (false, false) => a.effective_day.cmp(&b.effective_day)
+        let a_in_current = !a.is_yearly || (a.is_due_now && !a.paused);
+        let b_in_current = !b.is_yearly || (b.is_due_now && !b.paused);
+        match (a_in_current, b_in_current) {
+            (true, true) => a.effective_day.cmp(&b.effective_day)
                 .then(a.outgoing_day.cmp(&b.outgoing_day))
+                .then(a.is_yearly.cmp(&b.is_yearly))
                 .then(a.id.cmp(&b.id)),
-            (true, true) => {
+            (false, false) => {
                 let a_month = a.outgoing_month.unwrap_or(0);
                 let b_month = b.outgoing_month.unwrap_or(0);
                 a_month.cmp(&b_month)
                     .then(a.outgoing_day.cmp(&b.outgoing_day))
                     .then(a.id.cmp(&b.id))
             }
-            (false, true) => std::cmp::Ordering::Less,
-            (true, false) => std::cmp::Ordering::Greater,
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
         }
     });
 }
@@ -1729,6 +1732,72 @@ mod tests {
         assert_eq!(dtos[1].name, "Monthly Phone");       // Monthly, Day 19
         assert_eq!(dtos[2].name, "Yearly Bill Jan");     // Yearly, Month 1, Day 15
         assert_eq!(dtos[3].name, "Yearly Bill Dec");     // Yearly, Month 12, Day 2
+    }
+
+    #[test]
+    fn test_sort_outgoings_view_dtos_interleaves_due_now_yearly_bills_by_day() {
+        let mut monthly_2 = make_dto(10, "Monthly Rent", false, None, 2);
+        monthly_2.is_due_now = true;
+        let mut yearly_dec_3 = make_dto(11, "Ciaran Car Service", true, Some(12), 3);
+        yearly_dec_3.is_due_now = true;
+        let mut monthly_19 = make_dto(12, "Monthly Phone", false, None, 19);
+        monthly_19.is_due_now = true;
+        let mut yearly_dec_29 = make_dto(13, "Ciaran Car Insurance", true, Some(12), 29);
+        yearly_dec_29.is_due_now = true;
+        let mut monthly_31 = make_dto(14, "Monthly Gym", false, None, 31);
+        monthly_31.is_due_now = true;
+        let yearly_jan_15 = make_dto(15, "Negroni Club", true, Some(1), 15);
+        let yearly_oct_13 = make_dto(16, "Boiler Service", true, Some(10), 13);
+
+        let mut dtos = vec![
+            yearly_oct_13,
+            monthly_31,
+            yearly_dec_3,
+            monthly_19,
+            yearly_jan_15,
+            monthly_2,
+            yearly_dec_29,
+        ];
+
+        sort_outgoings_view_dtos(&mut dtos);
+
+        let names: Vec<&str> = dtos.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "Monthly Rent",         // Day 2
+                "Ciaran Car Service",   // Dec 3 (interleaved after 2nd Dec)
+                "Monthly Phone",        // Day 19
+                "Ciaran Car Insurance", // Dec 29 (interleaved before Day 31)
+                "Monthly Gym",          // Day 31
+                "Negroni Club",         // Yearly not due now: Jan 15
+                "Boiler Service",       // Yearly not due now: Oct 13
+            ]
+        );
+    }
+
+    #[test]
+    fn test_sort_outgoings_view_dtos_same_day_tiebreak_and_paused_yearly_not_interleaved() {
+        let mut monthly_3 = make_dto(20, "Monthly Water", false, None, 3);
+        monthly_3.is_due_now = true;
+        let mut yearly_dec_3 = make_dto(5, "Yearly Dec 3", true, Some(12), 3);
+        yearly_dec_3.is_due_now = true;
+        let mut paused_yearly_dec_1 = make_dto(1, "Paused Yearly Dec 1", true, Some(12), 1);
+        paused_yearly_dec_1.is_due_now = true;
+        paused_yearly_dec_1.paused = true;
+
+        let mut dtos = vec![yearly_dec_3, paused_yearly_dec_1, monthly_3];
+        sort_outgoings_view_dtos(&mut dtos);
+
+        let names: Vec<&str> = dtos.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "Monthly Water",       // Day 3 monthly before Day 3 yearly
+                "Yearly Dec 3",        // Day 3 active yearly due now
+                "Paused Yearly Dec 1", // Paused yearly stays outside active monthly stream
+            ]
+        );
     }
 
     #[test]
