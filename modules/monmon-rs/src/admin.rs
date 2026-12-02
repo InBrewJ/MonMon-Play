@@ -128,6 +128,11 @@ pub struct SettingsTemplate {
     pub build_number: String,
     pub build_timestamp: String,
     pub memmon_stats: Option<MemmonStats>,
+    pub living_off_savings: crate::savings_only::LivingOffSavingsSettings,
+    pub living_off_savings_anchored_preview: String,
+    pub spending_plan_options: Vec<crate::savings_only::SpendingPlanOptionDto>,
+    pub savings_only_pot_formatted: String,
+    pub savings_only_runway_summary: String,
 }
 
 #[derive(Template)]
@@ -146,6 +151,67 @@ pub struct SettingsForm {
     pub birth_month: Option<String>,
     #[serde(alias = "birthYear")]
     pub birth_year: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct LivingOffSavingsForm {
+    pub living_off_savings: Option<String>,
+    pub living_off_savings_payday: Option<String>,
+    pub living_off_savings_plan_key: Option<String>,
+}
+
+/// Parses and validates the `/settings/livingOffSavings` form payload into `LivingOffSavingsSettings`.
+pub fn parse_living_off_savings_form(
+    form: &LivingOffSavingsForm,
+) -> crate::savings_only::LivingOffSavingsSettings {
+    let enabled = form
+        .living_off_savings
+        .as_deref()
+        .map(str::trim)
+        .map(|v| {
+            v.eq_ignore_ascii_case("on")
+                || v.eq_ignore_ascii_case("true")
+                || v == "1"
+                || v.eq_ignore_ascii_case("yes")
+        })
+        .unwrap_or(false);
+
+    let raw_payday = form
+        .living_off_savings_payday
+        .as_deref()
+        .map(str::trim)
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(1);
+    let payday = crate::savings_only::clamp_payday(raw_payday);
+
+    let plan_key = crate::savings_only::normalize_plan_key(
+        form.living_off_savings_plan_key.as_deref(),
+    );
+
+    crate::savings_only::LivingOffSavingsSettings {
+        enabled,
+        payday,
+        plan_key,
+    }
+}
+
+/// Formats a concise one-line runway summary for the `/settings` Living off Savings card.
+pub fn format_living_off_savings_runway_summary(
+    runway: &crate::savings_only::RunwayProjection,
+) -> String {
+    match runway.status {
+        crate::savings_only::RunwayStatus::Ok => format!(
+            "{} ({})",
+            crate::savings_only::format_runway_months_days(runway),
+            crate::savings_only::format_runway_end_date(runway)
+        ),
+        crate::savings_only::RunwayStatus::Depleted => {
+            crate::savings_only::format_runway_end_date(runway)
+        }
+        crate::savings_only::RunwayStatus::NoBurn => {
+            crate::savings_only::format_runway_months_days(runway)
+        }
+    }
 }
 
 pub fn parse_age_input(raw: Option<&str>) -> Option<i32> {
@@ -214,7 +280,7 @@ pub async fn get_settings(
 ) -> Result<Html<String>, (StatusCode, String)> {
     let raw_uid = get_user_id_from_headers_or_default(&headers, None);
     let user_id = resolve_user_id(&state.pool, &raw_uid).await;
-    let (today, _) = crate::time_travel::get_effective_date(&headers);
+    let (today, is_time_travel) = crate::time_travel::get_effective_date(&headers);
 
     let (region, birth_month, birth_year, legacy_age) = sqlx::query_as::<_, (Option<String>, Option<i32>, Option<i32>, Option<i32>)>(
         "SELECT region, birth_month, birth_year, age FROM user_access WHERE (userid = $1 OR user_id = $1 OR username = $1) LIMIT 1",
@@ -253,6 +319,45 @@ pub async fn get_settings(
     let all_bank_holidays_json = serde_json::to_string(crate::anchoring::get_all_bank_holidays()).unwrap_or_default();
     let memmon_stats = fetch_memmon_stats().await;
 
+    let (
+        living_off_savings,
+        spending_plan_options,
+        savings_only_pot_formatted,
+        savings_only_runway_summary,
+    ) = match crate::savings_only::load_savings_only_snapshot(
+        &state.pool,
+        &user_id,
+        None,
+        today,
+        is_time_travel,
+    )
+    .await
+    {
+        Ok(snap) => (
+            snap.settings,
+            snap.plan_options,
+            format!("£{}", snap.pot),
+            format_living_off_savings_runway_summary(&snap.runway),
+        ),
+        Err(_) => {
+            let settings =
+                crate::savings_only::load_living_off_savings_settings(&state.pool, &user_id).await;
+            let opts = crate::savings_only::load_spending_plan_options(&state.pool, &user_id)
+                .await
+                .unwrap_or_default();
+            (
+                settings,
+                opts,
+                "£0.00".to_string(),
+                "Unavailable".to_string(),
+            )
+        }
+    };
+    let living_off_savings_anchored_preview =
+        crate::anchoring::find_next_payday_date(today, living_off_savings.payday)
+            .format("%-d %b %Y")
+            .to_string();
+
     let tmpl = SettingsTemplate {
         pending_users,
         approved_users,
@@ -267,11 +372,30 @@ pub async fn get_settings(
         build_number: crate::BUILD_NUMBER.to_string(),
         build_timestamp: crate::BUILD_TIMESTAMP.to_string(),
         memmon_stats,
+        living_off_savings,
+        living_off_savings_anchored_preview,
+        spending_plan_options,
+        savings_only_pot_formatted,
+        savings_only_runway_summary,
     };
 
     tmpl.render()
         .map(Html)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+pub async fn post_living_off_savings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Form(form): Form<LivingOffSavingsForm>,
+) -> Redirect {
+    let raw_uid = get_user_id_from_headers_or_default(&headers, None);
+    let user_id = resolve_user_id(&state.pool, &raw_uid).await;
+    let settings = parse_living_off_savings_form(&form);
+    let _ = crate::savings_only::save_living_off_savings_settings(&state.pool, &user_id, &settings)
+        .await;
+    crate::ed::clear_ed_cache(&user_id);
+    Redirect::to("/settings#living-off-savings-card")
 }
 
 pub async fn post_settings(
@@ -454,5 +578,124 @@ mod tests {
         assert_eq!(calculate_age_from_birth_month_year(None, Some(1984), today), None);
         assert_eq!(calculate_age_from_birth_month_year(Some(5), None, today), None);
         assert_eq!(calculate_age_from_birth_month_year(Some(13), Some(1984), today), None);
+    }
+
+    #[test]
+    fn test_parse_living_off_savings_form() {
+        let on_form = LivingOffSavingsForm {
+            living_off_savings: Some("on".to_string()),
+            living_off_savings_payday: Some("31".to_string()),
+            living_off_savings_plan_key: Some("custom:12".to_string()),
+        };
+        let parsed_on = parse_living_off_savings_form(&on_form);
+        assert!(parsed_on.enabled);
+        assert_eq!(parsed_on.payday, 31);
+        assert_eq!(parsed_on.plan_key, "custom:12");
+
+        let true_form = LivingOffSavingsForm {
+            living_off_savings: Some("true".to_string()),
+            living_off_savings_payday: Some("0".to_string()),
+            living_off_savings_plan_key: Some("gruelling".to_string()),
+        };
+        let parsed_true = parse_living_off_savings_form(&true_form);
+        assert!(parsed_true.enabled);
+        assert_eq!(parsed_true.payday, 1);
+        assert_eq!(parsed_true.plan_key, "gruelling");
+
+        let off_clamped_form = LivingOffSavingsForm {
+            living_off_savings: None,
+            living_off_savings_payday: Some("99".to_string()),
+            living_off_savings_plan_key: Some("invalid".to_string()),
+        };
+        let parsed_off = parse_living_off_savings_form(&off_clamped_form);
+        assert!(!parsed_off.enabled);
+        assert_eq!(parsed_off.payday, 31);
+        assert_eq!(parsed_off.plan_key, "active_pot");
+
+        let invalid_payday_form = LivingOffSavingsForm {
+            living_off_savings: None,
+            living_off_savings_payday: Some("abc".to_string()),
+            living_off_savings_plan_key: None,
+        };
+        let parsed_invalid = parse_living_off_savings_form(&invalid_payday_form);
+        assert!(!parsed_invalid.enabled);
+        assert_eq!(parsed_invalid.payday, 1);
+        assert_eq!(parsed_invalid.plan_key, "active_pot");
+
+        let missing_payday_form = LivingOffSavingsForm {
+            living_off_savings: Some("false".to_string()),
+            living_off_savings_payday: None,
+            living_off_savings_plan_key: Some("  custom:7  ".to_string()),
+        };
+        let parsed_missing = parse_living_off_savings_form(&missing_payday_form);
+        assert!(!parsed_missing.enabled);
+        assert_eq!(parsed_missing.payday, 1);
+        assert_eq!(parsed_missing.plan_key, "custom:7");
+    }
+
+    #[test]
+    fn test_settings_template_renders_living_off_savings_card() {
+        let make_template = |enabled: bool| SettingsTemplate {
+            pending_users: vec![],
+            approved_users: vec![],
+            region: "UK".to_string(),
+            birth_month: Some(5),
+            birth_year: Some(1984),
+            age: Some(42),
+            bank_holidays: vec![],
+            all_bank_holidays_json: "{}".to_string(),
+            max_year: "2030".to_string(),
+            build_commit: "abc1234".to_string(),
+            build_number: "1".to_string(),
+            build_timestamp: "2026-12-02".to_string(),
+            memmon_stats: None,
+            living_off_savings: crate::savings_only::LivingOffSavingsSettings {
+                enabled,
+                payday: 25,
+                plan_key: "gruelling".to_string(),
+            },
+            living_off_savings_anchored_preview: "24 Dec 2026".to_string(),
+            spending_plan_options: vec![
+                crate::savings_only::SpendingPlanOptionDto {
+                    key: "active_pot".to_string(),
+                    name: "Monthly Pot".to_string(),
+                    total: crate::money::Pence::from_pence(50_000),
+                    sections: vec![],
+                    source: "active_pot".to_string(),
+                },
+                crate::savings_only::SpendingPlanOptionDto {
+                    key: "gruelling".to_string(),
+                    name: "Gruelling".to_string(),
+                    total: crate::money::Pence::from_pence(21_667),
+                    sections: vec![],
+                    source: "builtin".to_string(),
+                },
+            ],
+            savings_only_pot_formatted: "£12000.00".to_string(),
+            savings_only_runway_summary: "6 months, 0 days (Est. until 2 Jun 2027)".to_string(),
+        };
+
+        let active_html = make_template(true)
+            .render()
+            .expect("Active SettingsTemplate should render");
+        assert!(active_html.contains("id=\"living-off-savings\""));
+        assert!(active_html.contains("id=\"living-off-savings-card\""));
+        assert!(active_html.contains("action=\"/settings/livingOffSavings\""));
+        assert!(active_html.contains("id=\"living-off-savings-toggle\""));
+        assert!(active_html.contains("id=\"living-off-savings-payday\""));
+        assert!(active_html.contains("id=\"living-off-savings-plan-key\""));
+        assert!(active_html.contains("ACTIVE"));
+        assert!(active_html.contains("24 Dec 2026"));
+        assert!(active_html.contains("£12000.00"));
+        assert!(active_html.contains("href=\"/savingsOnly\""));
+        assert!(active_html.contains("monmon_los_status_"));
+        assert!(active_html.contains("MonMonLivingOffSavingsBanner"));
+        assert!(active_html.contains("value=\"gruelling\" selected"));
+
+        let off_html = make_template(false)
+            .render()
+            .expect("Inactive SettingsTemplate should render");
+        assert!(off_html.contains("OFF"));
+        assert!(!off_html.contains("id=\"living-off-savings-toggle\"\n                               name=\"living_off_savings\"\n                               value=\"on\"\n                               checked"));
     }
 }

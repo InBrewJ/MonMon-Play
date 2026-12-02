@@ -109,6 +109,113 @@
             </p>
         </div>
 
+        <!-- Living off Savings Mode Card -->
+        <div id="living-off-savings" style="scroll-margin-top: 16px;">
+            <div class="w3-card w3-padding w3-margin-bottom w3-round" id="living-off-savings-card" style="background: var(--card-bg); border: 1px solid var(--border-color);">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.9rem; flex-wrap: wrap; gap: 8px;">
+                    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                        <div style="font-weight: 800; font-size: 1.05rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-main);">
+                            <i class="fas fa-piggy-bank" style="color: var(--primary); margin-right: 8px;"></i> Living off Savings Mode
+                        </div>
+                        {% if living_off_savings.enabled %}
+                            <span id="living-off-savings-status-badge" class="badge-pill" style="background: var(--success-light); color: var(--success); border: 1px solid rgba(16, 185, 129, 0.35); padding: 3px 10px; border-radius: 9999px; font-size: 0.78rem; font-weight: 800; letter-spacing: 0.04em;">
+                                ACTIVE
+                            </span>
+                        {% else %}
+                            <span id="living-off-savings-status-badge" class="badge-pill" style="background: var(--card-bg-subtle); color: var(--text-muted); border: 1px solid var(--border-color); padding: 3px 10px; border-radius: 9999px; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.04em;">
+                                OFF
+                            </span>
+                        {% endif %}
+                    </div>
+                    <a href="/savingsOnly" class="w3-button w3-round" style="background: var(--primary-light); color: var(--primary-text); border: 1px solid rgba(99, 102, 241, 0.35); font-weight: 700; font-size: 0.84rem; padding: 6px 12px; border-radius: 6px; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;">
+                        <i class="fas fa-hourglass-half"></i> Savings Only &amp; Runway
+                    </a>
+                </div>
+
+                <!-- At-a-Glance Pot & Runway Summary -->
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 1rem;">
+                    <div style="background: var(--card-bg-subtle); padding: 10px 12px; border-radius: 6px; border: 1px solid var(--border-color);">
+                        <div style="color: var(--text-muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em;">Short-Term Savings Pot</div>
+                        <div id="living-off-savings-pot-summary" style="font-weight: 800; font-size: 1.15rem; color: var(--success); margin-top: 2px;">{{ savings_only_pot_formatted }}</div>
+                    </div>
+                    <div style="background: var(--card-bg-subtle); padding: 10px 12px; border-radius: 6px; border: 1px solid var(--border-color);">
+                        <div style="color: var(--text-muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em;">Estimated Runway</div>
+                        <div id="living-off-savings-runway-summary" style="font-weight: 700; font-size: 0.96rem; color: var(--text-main); margin-top: 4px;">{{ savings_only_runway_summary }}</div>
+                    </div>
+                </div>
+
+                <form id="living-off-savings-form" method="POST" action="/settings/livingOffSavings" onsubmit="clearLivingOffSavingsBannerCache()" style="display: flex; flex-direction: column; gap: 14px;">
+                    <label for="living-off-savings-toggle" style="display: flex; align-items: center; gap: 10px; cursor: pointer; padding: 10px 12px; border-radius: 8px; background: var(--card-bg-subtle); border: 1px solid var(--border-color);">
+                        <input type="checkbox"
+                               id="living-off-savings-toggle"
+                               name="living_off_savings"
+                               value="on"
+                               {% if living_off_savings.enabled %}checked{% endif %}
+                               style="width: 18px; height: 18px; accent-color: var(--primary); cursor: pointer;">
+                        <div>
+                            <div style="font-weight: 700; font-size: 0.94rem; color: var(--text-main);">Enable Living off Savings Mode</div>
+                            <div style="font-size: 0.8rem; color: var(--text-muted);">Fund your monthly budget from non-earmarked short-term savings instead of salary incomings.</div>
+                        </div>
+                    </label>
+
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; align-items: start;">
+                        <div>
+                            <label for="living-off-savings-payday" style="display: block; font-size: 0.88rem; font-weight: 600; color: var(--text-main); margin-bottom: 6px;">
+                                Monthly Drawdown Payday (1–31):
+                            </label>
+                            <input type="number"
+                                   id="living-off-savings-payday"
+                                   name="living_off_savings_payday"
+                                   min="1"
+                                   max="31"
+                                   step="1"
+                                   value="{{ living_off_savings.payday }}"
+                                   class="w3-input w3-border w3-round"
+                                   style="width: 100%; max-width: 160px; padding: 6px 10px; font-size: 0.9rem; background: var(--card-bg-subtle); color: var(--text-main); border-color: var(--border-color); box-sizing: border-box;">
+                            <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 6px; line-height: 1.4;">
+                                Weekends and UK bank holidays automatically anchor back to the preceding working day.
+                                Next anchored payday: <strong id="living-off-savings-anchored-preview" style="color: var(--text-main);">{{ living_off_savings_anchored_preview }}</strong>.
+                            </div>
+                        </div>
+
+                        <div>
+                            <label for="living-off-savings-plan-key" style="display: block; font-size: 0.88rem; font-weight: 600; color: var(--text-main); margin-bottom: 6px;">
+                                Monthly Spending Plan Preset:
+                            </label>
+                            <select id="living-off-savings-plan-key"
+                                    name="living_off_savings_plan_key"
+                                    class="w3-select w3-border w3-round"
+                                    style="width: 100%; padding: 6px 10px; font-size: 0.9rem; background: var(--card-bg-subtle); color: var(--text-main); border-color: var(--border-color); box-sizing: border-box;">
+                                {% if spending_plan_options.is_empty() %}
+                                    <option value="active_pot" {% if living_off_savings.plan_key == "active_pot" %}selected{% endif %}>Active Monthly Pot</option>
+                                {% else %}
+                                    {% for opt in spending_plan_options %}
+                                        <option value="{{ opt.key }}" {% if opt.key == living_off_savings.plan_key %}selected{% endif %}>
+                                            {{ opt.name }} (£{{ opt.total }}/mo)
+                                        </option>
+                                    {% endfor %}
+                                {% endif %}
+                            </select>
+                            <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 6px; line-height: 1.4;">
+                                Used to compute your monthly burn without modifying your existing Monthly Pot or custom presets.
+                            </div>
+                        </div>
+                    </div>
+
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding-top: 4px;">
+                        <button type="submit" id="living-off-savings-submit" class="btn-action" style="background: var(--primary); color: #fff; padding: 8px 16px; border: none; border-radius: 6px; font-weight: 700; cursor: pointer; font-size: 0.88rem;">
+                            <i class="fas fa-save" style="margin-right: 4px;"></i> Save Living off Savings Mode
+                        </button>
+                    </div>
+
+                    <div style="font-size: 0.8rem; color: var(--text-muted); border-top: 1px solid var(--border-color); padding-top: 10px; line-height: 1.45;">
+                        <i class="fas fa-shield-alt" style="color: var(--primary); margin-right: 4px;"></i>
+                        <strong>Non-destructive:</strong> Your real incomings and Savings Plan items are paused while Living off Savings Mode is active and are restored immediately on deactivation without altering any database rows.
+                    </div>
+                </form>
+            </div>
+        </div>
+
         <!-- Regional & Retirement Preferences Card -->
         <div class="w3-card w3-padding w3-margin-bottom w3-round" style="background: var(--card-bg); border: 1px solid var(--border-color);">
             <div style="font-weight: 800; font-size: 1.05rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-main); margin-bottom: 1rem;">
@@ -397,6 +504,28 @@
                 badgeEl.style.display = 'inline-flex';
             } else {
                 badgeEl.style.display = 'none';
+            }
+        }
+
+        function clearLivingOffSavingsBannerCache() {
+            try {
+                if (window.sessionStorage) {
+                    var keysToRemove = [];
+                    for (var i = 0; i < window.sessionStorage.length; i++) {
+                        var key = window.sessionStorage.key(i);
+                        if (key && key.indexOf('monmon_los_status_') === 0) {
+                            keysToRemove.push(key);
+                        }
+                    }
+                    keysToRemove.forEach(function(key) {
+                        window.sessionStorage.removeItem(key);
+                    });
+                }
+                if (window.MonMonLivingOffSavingsBanner && typeof window.MonMonLivingOffSavingsBanner.clearCache === 'function') {
+                    window.MonMonLivingOffSavingsBanner.clearCache();
+                }
+            } catch (e) {
+                // Ignore storage access restrictions
             }
         }
 

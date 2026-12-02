@@ -400,6 +400,7 @@ async fn main() {
         .route("/api/ed-says-networth", get(ed::ed_says_networth_api))
         // Settings & Waiting List
         .route("/settings", get(admin::get_settings).post(admin::post_settings))
+        .route("/settings/livingOffSavings", post(admin::post_living_off_savings))
         .route("/settings/approveUser/:id", post(admin::approve_user_handler))
         .route("/settings/rejectUser/:id", post(admin::reject_user_handler))
         .route("/waitinglist", get(admin::get_waiting_list))
