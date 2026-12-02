@@ -616,6 +616,13 @@ async fn main() {
         .route("/savingsPlan/updateItem/:id", post(savings_plan::update_item_form_handler))
         .route("/binSavingsPlanItem/:id", delete(savings_plan::bin_item_handler))
         .route("/binSavingsPlan/:id", delete(savings_plan::bin_plan_handler))
+        // Savings Only (Living off Savings)
+        .route("/savingsOnly", get(savings_only::get_savings_only_page))
+        .route("/api/savingsOnly", get(savings_only::get_savings_only_api))
+        .route(
+            "/api/savingsOnly/status",
+            get(savings_only::get_savings_only_status_api),
+        )
         // Passkey / WebAuthn APIs
         .route("/api/auth/passkey/options", get(passkey::get_passkey_options_api))
         .route("/api/auth/passkey/register", post(passkey::register_passkey_api))

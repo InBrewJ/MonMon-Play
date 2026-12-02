@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>MonMon — Savings Only &amp; Runway</title>
+    {% include "nav_head.html" %}
+    <style>
+        .savings-only-card-heading {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 0.85rem;
+            padding-bottom: 0.65rem;
+            border-bottom: 1px solid var(--border-color);
+        }
+        .savings-only-card-title {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 0.82rem;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--text-muted);
+        }
+        .savings-only-dot {
+            display: inline-block;
+            width: 9px;
+            height: 9px;
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+        .savings-only-burn-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 0.42rem 0;
+            font-size: 0.9rem;
+            border-bottom: 1px dashed var(--border-color);
+        }
+        .savings-only-burn-row:last-child {
+            border-bottom: none;
+            padding-top: 0.6rem;
+            margin-top: 0.15rem;
+            border-top: 1px solid var(--border-color);
+        }
+        @media (min-width: 769px) {
+            .savings-only-deck-grid {
+                display: grid !important;
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+                gap: 1.25rem;
+                align-items: stretch;
+            }
+        }
+    </style>
+</head>
+<body>
+
+{% include "nav_header.html" %}
+
+<main class="w3-content" style="max-width: 1200px; padding: 0 1rem 3rem 1rem;">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin: 1.5rem 0 1rem; flex-wrap: wrap; gap: 10px;">
+        <div>
+            <h2 style="margin: 0; font-weight: 800; display: inline-flex; align-items: center; gap: 10px;">
+                <i class="fas fa-piggy-bank" style="color: var(--primary);"></i>
+                Savings Only &amp; Runway
+            </h2>
+            <div style="color: var(--text-muted); font-size: 0.9rem; margin-top: 0.25rem;">
+                Track how long your available short-term savings pot can sustain your monthly burn.
+            </div>
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <a href="/settings#living-off-savings" class="w3-button w3-round" style="background: var(--primary-light); color: var(--primary); border: 1px solid rgba(99, 102, 241, 0.35); font-size: 0.85rem; font-weight: 700; text-decoration: none;">
+                <i class="fas fa-sliders-h"></i> Living off Savings Settings
+            </a>
+            <a href="/spog" class="w3-button w3-round" style="background: var(--card-bg-subtle); border: 1px solid var(--border-color); color: var(--text-main); font-size: 0.85rem; text-decoration: none;">
+                <i class="fas fa-arrow-left"></i> Back to SPOG
+            </a>
+        </div>
+    </div>
+
+    <!-- Mobile Navigation Pills for Swipe-able At-a-Glance Deck -->
+    <div class="deck-nav" id="savings-only-deck-nav" role="tablist" aria-label="Savings Only Overview">
+        <button type="button" class="deck-nav-pill active" data-target="savings-only-card-runway" role="tab" aria-selected="true">
+            <i class="fas fa-hourglass-half"></i> Runway
+        </button>
+        <button type="button" class="deck-nav-pill" data-target="savings-only-card-pot" role="tab" aria-selected="false">
+            <i class="fas fa-coins"></i> Savings Pot
+        </button>
+        <button type="button" class="deck-nav-pill" data-target="savings-only-card-burn" role="tab" aria-selected="false">
+            <i class="fas fa-fire-alt"></i> Monthly Burn
+        </button>
+    </div>
+
+    <!-- At-a-Glance Overview Cards -->
+    <div class="deck-layout-grid savings-only-deck-grid" style="margin-bottom: 1.5rem;">
+        <!-- Card 1: Runway Headline -->
+        <section class="w3-card w3-padding deck-card deck-card-active" id="savings-only-card-runway" style="border-radius: 10px; background: var(--card-bg); border: 1px solid var(--border-color);">
+            <div class="savings-only-card-heading">
+                <span class="savings-only-card-title">
+                    <span class="savings-only-dot" style="background: var(--primary);"></span>
+                    Runway Headline
+                </span>
+                {% if is_living_off_savings %}
+                    <span class="badge-pill badge-success" style="font-size: 0.72rem; font-weight: 800;">MODE: ON</span>
+                {% else %}
+                    <span class="badge-pill" style="background: var(--card-bg-subtle); color: var(--text-muted); border: 1px solid var(--border-color); font-size: 0.72rem; font-weight: 700;">MODE: OFF</span>
+                {% endif %}
+            </div>
+
+            <div id="runway-months-days" style="font-size: 1.85rem; font-weight: 900; color: var(--text-main); line-height: 1.2; margin-top: 0.25rem;">
+                {{ self.runway_months_days_label() }}
+            </div>
+            <div id="runway-decimal-months" style="font-size: 1.05rem; font-weight: 700; color: var(--primary); margin-top: 0.3rem;">
+                {{ self.runway_decimal_months_label() }}
+            </div>
+            <div id="runway-end-date" style="font-size: 0.9rem; font-weight: 600; color: var(--text-muted); margin-top: 0.45rem;">
+                {{ self.runway_end_date_label() }}
+            </div>
+
+            <div style="margin-top: 1rem; padding-top: 0.75rem; border-top: 1px dashed var(--border-color); font-size: 0.8rem; color: var(--text-muted); line-height: 1.45;">
+                <div>
+                    <i class="fas fa-calendar-day" style="color: var(--primary); margin-right: 4px;"></i>
+                    Payday anchor: <b>{{ self.payday_ordinal() }}</b> of month (anchored: <b>{{ anchored_payday_display }}</b>)
+                </div>
+                <div style="margin-top: 0.35rem;">
+                    <a href="/settings#living-off-savings" style="color: var(--primary); font-weight: 700; text-decoration: none;">
+                        {% if is_living_off_savings %}Manage Living off Savings mode &rarr;{% else %}Enable Living off Savings mode &rarr;{% endif %}
+                    </a>
+                </div>
+            </div>
+        </section>
+
+        <!-- Card 2: Savings Only Income Pot -->
+        <section class="w3-card w3-padding deck-card" id="savings-only-card-pot" style="border-radius: 10px; background: var(--card-bg); border: 1px solid var(--border-color);">
+            <div class="savings-only-card-heading">
+                <span class="savings-only-card-title">
+                    <span class="savings-only-dot" style="background: #10b981;"></span>
+                    Savings Only Income Pot
+                </span>
+                <span class="badge-pill" style="background: rgba(16, 185, 129, 0.14); color: #10b981; font-size: 0.72rem; font-weight: 700;">
+                    {{ included_accounts.len() }} acct{% if included_accounts.len() != 1 %}s{% endif %}
+                </span>
+            </div>
+
+            <div id="savings-only-pot-total" style="font-size: 2rem; font-weight: 900; color: #10b981; line-height: 1.15; margin-top: 0.25rem;">
+                £{{ pot }}
+            </div>
+            <div style="font-size: 0.85rem; font-weight: 600; color: var(--text-main); margin-top: 0.4rem;">
+                Sum of {{ included_accounts.len() }} non-earmarked <code style="font-size: 0.78rem;">SHORT_TERM_SAVINGS</code> account{% if included_accounts.len() != 1 %}s{% endif %}
+            </div>
+
+            <div style="margin-top: 1rem; padding-top: 0.75rem; border-top: 1px dashed var(--border-color); font-size: 0.78rem; color: var(--text-muted); line-height: 1.45;">
+                <i class="fas fa-shield-alt" style="color: #10b981; margin-right: 4px;"></i>
+                Excludes <code>LONG_TERM_SAVINGS</code>, pensions, investments, shared bills, current/credit/loan accounts, and earmarked accounts (Yearly Bills Reserve / Active Monthly Pot).
+            </div>
+        </section>
+
+        <!-- Card 3: Monthly Burn & Spending Plan Selector -->
+        <section class="w3-card w3-padding deck-card" id="savings-only-card-burn" style="border-radius: 10px; background: var(--card-bg); border: 1px solid var(--border-color);">
+            <div class="savings-only-card-heading">
+                <span class="savings-only-card-title">
+                    <span class="savings-only-dot" style="background: #f59e0b;"></span>
+                    Monthly Burn &amp; Plan
+                </span>
+                <span class="badge-pill" style="background: rgba(245, 158, 11, 0.15); color: #d97706; font-size: 0.72rem; font-weight: 700;">LIVE</span>
+            </div>
+
+            <div style="margin-bottom: 0.85rem;">
+                <label for="savings-only-plan-select" style="display: block; font-size: 0.78rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 4px;">
+                    Spending Plan Scenario
+                </label>
+                <select id="savings-only-plan-select"
+                        data-pot-pence="{{ self.pot_pence() }}"
+                        data-outgoings-pence="{{ self.recurring_outgoings_pence() }}"
+                        data-reserve-pence="{{ self.yearly_bills_reserve_pence() }}"
+                        data-today="{{ today_iso }}"
+                        style="width: 100%; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--input-bg); color: var(--text-main); font-weight: 600; font-size: 0.88rem;">
+                    {% for opt in plan_options %}
+                        <option value="{{ opt.key }}" data-plan-pence="{{ opt.total.as_pence() }}" {% if opt.key == selected_plan_key %}selected{% endif %}>
+                            {{ opt.name }} (£{{ opt.total }}/mo)
+                        </option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <div>
+                <div class="savings-only-burn-row">
+                    <span style="color: var(--text-muted);">Spending Plan</span>
+                    <span id="burn-spending-plan" style="font-weight: 700; color: var(--text-main);">£{{ spending_plan_total }}</span>
+                </div>
+                <div class="savings-only-burn-row">
+                    <span style="color: var(--text-muted);">Recurring Outgoings</span>
+                    <span style="font-weight: 700; color: var(--text-main);">£{{ recurring_outgoings }}</span>
+                </div>
+                <div class="savings-only-burn-row">
+                    <span style="color: var(--text-muted);">Yearly Bills Reserve</span>
+                    <span style="font-weight: 700; color: var(--text-main);">£{{ yearly_bills_reserve }}</span>
+                </div>
+                <div class="savings-only-burn-row">
+                    <span style="font-weight: 800; color: var(--text-main);">Total Monthly Burn</span>
+                    <strong id="burn-monthly-total" style="font-size: 1.1rem; font-weight: 900; color: #d97706;">£{{ monthly_burn }}</strong>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <!-- Contributing Short-Term Savings Accounts -->
+    <section class="w3-card w3-padding w3-round" style="border-radius: 10px; background: var(--card-bg); border: 1px solid var(--border-color); margin-bottom: 1.25rem;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 8px;">
+            <div style="font-weight: 700; font-size: 0.95rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); display: inline-flex; align-items: center; gap: 8px;">
+                <span class="savings-only-dot" style="background: #10b981;"></span>
+                Contributing Short-Term Savings Accounts ({{ included_accounts.len() }})
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <a href="/myBalances" class="btn-action" style="background: var(--primary); color: #fff; text-decoration: none;">
+                    <i class="fas fa-wallet"></i> Update Balances
+                </a>
+                <a href="/myAccounts" class="btn-action" style="background: var(--card-bg-subtle); border: 1px solid var(--border-color); color: var(--text-main); text-decoration: none;">
+                    <i class="fas fa-university"></i> Manage Accounts
+                </a>
+            </div>
+        </div>
+
+        {% if included_accounts.is_empty() %}
+            <div style="text-align: center; padding: 1.75rem 1rem; color: var(--text-muted); font-size: 0.9rem;">
+                No non-earmarked <code>SHORT_TERM_SAVINGS</code> accounts found.
+                <a href="/myAccounts" style="color: var(--primary); font-weight: 700; text-decoration: none;">Review accounts</a> or
+                <a href="/myBalances" style="color: var(--primary); font-weight: 700; text-decoration: none;">add a balance</a>.
+            </div>
+        {% else %}
+            <!-- Desktop Table -->
+            <div class="desktop-view" style="overflow-x: auto;">
+                <table class="w3-table w3-striped">
+                    <thead>
+                        <tr style="text-align: left; color: var(--text-muted); font-size: 0.85rem;">
+                            <th>Account</th>
+                            <th>Nickname</th>
+                            <th>Latest Balance</th>
+                            <th>Updated</th>
+                            <th style="text-align: right;">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for acc in included_accounts %}
+                            <tr id="savings-only-account-{{ acc.id }}">
+                                <td><b>{{ acc.name }}</b></td>
+                                <td><span style="color: var(--text-muted);">{{ acc.nickname.as_deref().unwrap_or("-") }}</span></td>
+                                <td style="font-weight: 700; color: #10b981;">£{{ acc.latest_balance }}</td>
+                                <td style="color: var(--text-muted); font-size: 0.85rem;">{{ acc.time_ago }}</td>
+                                <td style="text-align: right;">
+                                    <a href="/myBalances" class="btn-action" style="background: var(--card-bg-subtle); border: 1px solid var(--border-color); color: var(--text-main); text-decoration: none; margin-right: 4px;">
+                                        <i class="fas fa-wallet"></i> Balances
+                                    </a>
+                                    <a href="/editAccount/{{ acc.id }}#account-modal" class="btn-action" style="background: var(--card-bg-subtle); border: 1px solid var(--border-color); color: var(--primary); text-decoration: none;">
+                                        <i class="fas fa-pen"></i> Edit
+                                    </a>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- Mobile Stacked Action Cards -->
+            <div class="mobile-cards-view" style="display: none;">
+                {% for acc in included_accounts %}
+                    <div class="item-card" id="card-savings-only-account-{{ acc.id }}">
+                        <div class="item-card-header">
+                            <div class="item-card-title">{{ acc.name }}</div>
+                            <span class="badge-pill" style="background: rgba(16, 185, 129, 0.14); color: #10b981; font-size: 0.72rem; font-weight: 700;">SHORT_TERM_SAVINGS</span>
+                        </div>
+                        <div class="item-card-stats-grid" style="grid-template-columns: 1fr 1fr;">
+                            <div class="stat-cell">
+                                <div class="stat-cell-label">Latest Balance</div>
+                                <div class="stat-cell-val" style="color: #10b981;">£{{ acc.latest_balance }}</div>
+                            </div>
+                            <div class="stat-cell">
+                                <div class="stat-cell-label">Updated</div>
+                                <div class="stat-cell-val">{{ acc.time_ago }}</div>
+                            </div>
+                        </div>
+                        <div class="item-card-actions">
+                            <a href="/myBalances" class="btn-action" style="background: var(--primary); color: #fff; text-decoration: none;">
+                                <i class="fas fa-wallet"></i> Update Balance
+                            </a>
+                            <a href="/myAccounts" class="btn-action" style="background: var(--card-bg-subtle); border: 1px solid var(--border-color); color: var(--text-main); text-decoration: none;">
+                                <i class="fas fa-university"></i> Accounts
+                            </a>
+                        </div>
+                    </div>
+                {% endfor %}
+            </div>
+        {% endif %}
+    </section>
+
+    <!-- Auto-Excluded Earmarked Accounts -->
+    {% if !excluded_accounts.is_empty() %}
+    <details class="w3-card w3-padding w3-round" id="excluded-savings-accounts-section" style="border-radius: 10px; background: var(--card-bg); border: 1px solid var(--border-color);">
+        <summary style="cursor: pointer; font-weight: 700; font-size: 0.9rem; color: var(--text-muted); display: flex; align-items: center; justify-content: space-between; gap: 8px; list-style: none;">
+            <span style="display: inline-flex; align-items: center; gap: 8px;">
+                <span class="savings-only-dot" style="background: #94a3b8;"></span>
+                Auto-Excluded Earmarked Short-Term Savings ({{ excluded_accounts.len() }})
+            </span>
+            <span style="font-size: 0.78rem; color: var(--primary); font-weight: 600;">Show / Hide</span>
+        </summary>
+
+        <div style="margin-top: 0.85rem;">
+            <div style="font-size: 0.82rem; color: var(--text-muted); margin-bottom: 0.75rem;">
+                These <code>SHORT_TERM_SAVINGS</code> accounts are earmarked and automatically excluded from your Savings Only pot to prevent double-counting.
+            </div>
+
+            <!-- Desktop Table -->
+            <div class="desktop-view" style="overflow-x: auto;">
+                <table class="w3-table w3-striped">
+                    <thead>
+                        <tr style="text-align: left; color: var(--text-muted); font-size: 0.85rem;">
+                            <th>Account</th>
+                            <th>Latest Balance</th>
+                            <th>Exclusion Reason</th>
+                            <th>Updated</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for acc in excluded_accounts %}
+                            <tr>
+                                <td><b>{{ acc.name }}</b></td>
+                                <td style="font-weight: 600;">£{{ acc.latest_balance }}</td>
+                                <td>
+                                    <span class="badge-pill" style="background: rgba(245, 158, 11, 0.14); color: #d97706; font-size: 0.75rem; font-weight: 700;">
+                                        {{ acc.excluded_reason.as_deref().unwrap_or("Earmarked") }}
+                                    </span>
+                                </td>
+                                <td style="color: var(--text-muted); font-size: 0.85rem;">{{ acc.time_ago }}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- Mobile Stacked Action Cards -->
+            <div class="mobile-cards-view" style="display: none;">
+                {% for acc in excluded_accounts %}
+                    <div class="item-card">
+                        <div class="item-card-header">
+                            <div class="item-card-title">{{ acc.name }}</div>
+                            <span class="badge-pill" style="background: rgba(245, 158, 11, 0.14); color: #d97706; font-size: 0.72rem; font-weight: 700;">
+                                {{ acc.excluded_reason.as_deref().unwrap_or("Earmarked") }}
+                            </span>
+                        </div>
+                        <div class="item-card-stats-grid" style="grid-template-columns: 1fr 1fr;">
+                            <div class="stat-cell">
+                                <div class="stat-cell-label">Balance</div>
+                                <div class="stat-cell-val">£{{ acc.latest_balance }}</div>
+                            </div>
+                            <div class="stat-cell">
+                                <div class="stat-cell-label">Updated</div>
+                                <div class="stat-cell-val">{{ acc.time_ago }}</div>
+                            </div>
+                        </div>
+                        <div class="item-card-actions">
+                            <a href="/myAccounts" class="btn-action" style="background: var(--card-bg-subtle); border: 1px solid var(--border-color); color: var(--text-main); text-decoration: none;">
+                                <i class="fas fa-university"></i> Manage Accounts
+                            </a>
+                        </div>
+                    </div>
+                {% endfor %}
+            </div>
+        </div>
+    </details>
+    {% endif %}
+</main>
+
+{% include "nav_scripts.html" %}
+<script src="/assets/javascripts/savings-only.{{ crate::BUILD_HASH }}.js" type="text/javascript"></script>
+</body>
+</html>

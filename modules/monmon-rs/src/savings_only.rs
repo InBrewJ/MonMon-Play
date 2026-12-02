@@ -1,8 +1,17 @@
 use crate::money::Pence;
+use crate::AppState;
+use askama::Template;
+use axum::{
+    extract::{Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{Html, IntoResponse, Json, Response},
+};
 use chrono::{Datelike, Days, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sqlx::{PgPool, Row};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 #[allow(dead_code)]
 pub const GRUELLING_TOTAL_PENCE: i64 = 21667;
@@ -270,6 +279,7 @@ pub async fn load_living_off_savings_settings(
     pool: &PgPool,
     user_id: &str,
 ) -> LivingOffSavingsSettings {
+    let resolved = crate::spog::resolve_user_id(pool, user_id).await;
     let row = sqlx::query(
         r#"
         SELECT
@@ -282,7 +292,7 @@ pub async fn load_living_off_savings_settings(
         LIMIT 1
         "#,
     )
-    .bind(user_id)
+    .bind(&resolved)
     .fetch_optional(pool)
     .await
     .ok()
@@ -311,6 +321,7 @@ pub async fn save_living_off_savings_settings(
     user_id: &str,
     settings: &LivingOffSavingsSettings,
 ) -> Result<(), sqlx::Error> {
+    let resolved = crate::spog::resolve_user_id(pool, user_id).await;
     let clamped_payday = clamp_payday(settings.payday);
     let normalized_key = normalize_plan_key(Some(&settings.plan_key));
 
@@ -327,7 +338,7 @@ pub async fn save_living_off_savings_settings(
     .bind(settings.enabled)
     .bind(clamped_payday)
     .bind(&normalized_key)
-    .bind(user_id)
+    .bind(&resolved)
     .execute(pool)
     .await?;
 
@@ -347,7 +358,7 @@ pub async fn load_savings_only_accounts(
         r#"
         SELECT
             a.id,
-            a.name,
+            COALESCE(a.name, '') AS name,
             a.nickname,
             a.type AS account_type,
             COALESCE(b.value, 0.0)::real AS latest_balance,
@@ -661,6 +672,400 @@ pub async fn resolve_effective_nominal_payday(
         .unwrap_or(25)
 }
 
+pub fn runway_status_str(status: RunwayStatus) -> &'static str {
+    match status {
+        RunwayStatus::Ok => "ok",
+        RunwayStatus::Depleted => "depleted",
+        RunwayStatus::NoBurn => "no_burn",
+    }
+}
+
+pub fn format_runway_months_days(runway: &RunwayProjection) -> String {
+    match runway.status {
+        RunwayStatus::Ok => {
+            let m_unit = if runway.full_months == 1 { "month" } else { "months" };
+            let d_unit = if runway.rem_days == 1 { "day" } else { "days" };
+            format!("{} {}, {} {}", runway.full_months, m_unit, runway.rem_days, d_unit)
+        }
+        RunwayStatus::Depleted => "0 months, 0 days".to_string(),
+        RunwayStatus::NoBurn => "No monthly burn".to_string(),
+    }
+}
+
+pub fn format_runway_decimal_months(runway: &RunwayProjection) -> String {
+    match runway.status {
+        RunwayStatus::Ok => format!("{:.1} months", runway.decimal_months),
+        RunwayStatus::Depleted | RunwayStatus::NoBurn => "0.0 months".to_string(),
+    }
+}
+
+pub fn format_runway_end_date(runway: &RunwayProjection) -> String {
+    match runway.status {
+        RunwayStatus::Ok => match runway.estimated_runout_date {
+            Some(d) => format!("Est. until {}", d.format("%-d %b %Y")),
+            None => "No estimated runout date".to_string(),
+        },
+        RunwayStatus::Depleted => "Pot depleted".to_string(),
+        RunwayStatus::NoBurn => "No estimated runout date".to_string(),
+    }
+}
+
+#[derive(Template)]
+#[template(path = "savings_only.html")]
+pub struct SavingsOnlyTemplate {
+    pub is_living_off_savings: bool,
+    pub nominal_payday: i32,
+    pub anchored_payday_display: String,
+    pub today_iso: String,
+    pub pot: Pence,
+    pub recurring_outgoings: Pence,
+    pub yearly_bills_reserve: Pence,
+    pub spending_plan_total: Pence,
+    pub monthly_burn: Pence,
+    pub runway: RunwayProjection,
+    pub plan_options: Vec<SpendingPlanOptionDto>,
+    pub selected_plan_key: String,
+    pub included_accounts: Vec<SavingsOnlyAccountDto>,
+    pub excluded_accounts: Vec<SavingsOnlyAccountDto>,
+}
+
+impl SavingsOnlyTemplate {
+    pub fn runway_months_days_label(&self) -> String {
+        format_runway_months_days(&self.runway)
+    }
+
+    pub fn runway_decimal_months_label(&self) -> String {
+        format_runway_decimal_months(&self.runway)
+    }
+
+    pub fn runway_end_date_label(&self) -> String {
+        format_runway_end_date(&self.runway)
+    }
+
+    pub fn payday_ordinal(&self) -> String {
+        crate::anchoring::format_ordinal_day(self.nominal_payday.max(1) as u32)
+    }
+
+    pub fn pot_pence(&self) -> i64 {
+        self.pot.as_pence()
+    }
+
+    pub fn recurring_outgoings_pence(&self) -> i64 {
+        self.recurring_outgoings.as_pence()
+    }
+
+    pub fn yearly_bills_reserve_pence(&self) -> i64 {
+        self.yearly_bills_reserve.as_pence()
+    }
+}
+
+pub struct SavingsOnlySnapshot {
+    pub user_id: String,
+    pub today: NaiveDate,
+    pub is_time_travel: bool,
+    pub settings: LivingOffSavingsSettings,
+    pub is_living_off_savings: bool,
+    pub nominal_payday: i32,
+    pub anchored_payday_date: NaiveDate,
+    pub pot: Pence,
+    pub recurring_outgoings: Pence,
+    pub yearly_bills_reserve: Pence,
+    pub spending_plan_total: Pence,
+    pub monthly_burn: Pence,
+    pub runway: RunwayProjection,
+    pub plan_options: Vec<SpendingPlanOptionDto>,
+    pub selected_plan: Option<SpendingPlanOptionDto>,
+    pub selected_plan_key: String,
+    pub included_accounts: Vec<SavingsOnlyAccountDto>,
+    pub excluded_accounts: Vec<SavingsOnlyAccountDto>,
+}
+
+pub async fn load_savings_only_snapshot(
+    pool: &PgPool,
+    raw_user_id: &str,
+    plan_override: Option<&str>,
+    today: NaiveDate,
+    is_time_travel: bool,
+) -> Result<SavingsOnlySnapshot, sqlx::Error> {
+    let resolved = crate::spog::resolve_user_id(pool, raw_user_id).await;
+    let settings = load_living_off_savings_settings(pool, &resolved).await;
+    let is_living_off_savings = settings.enabled && !is_time_travel;
+
+    let (included_accounts, excluded_accounts, pot) =
+        load_savings_only_accounts(pool, &resolved).await?;
+    let plan_options = load_spending_plan_options(pool, &resolved).await?;
+
+    let requested_plan_key = plan_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| normalize_plan_key(Some(s)))
+        .unwrap_or_else(|| settings.plan_key.clone());
+
+    let selected_plan = resolve_plan_option_by_key(&plan_options, &requested_plan_key)
+        .cloned()
+        .or_else(|| plan_options.first().cloned());
+    let selected_plan_key = selected_plan
+        .as_ref()
+        .map(|p| p.key.clone())
+        .unwrap_or_else(|| "active_pot".to_string());
+
+    let outgoings = crate::db::list_outgoings_as_of(pool, &resolved, None).await?;
+    let recurring_outgoings =
+        Pence::from_pounds_f32(crate::models::total_monthly_recurring_outgoings(&outgoings));
+
+    let as_of_opt = if is_time_travel { Some(today) } else { None };
+    let nominal_payday = resolve_effective_nominal_payday(pool, &resolved, as_of_opt).await;
+    let anchored_payday_date =
+        crate::anchoring::get_actual_payday_date(nominal_payday, today.year(), today.month());
+
+    let yearly_reserve_info = crate::db::load_user_yearly_bills_reserve(
+        pool,
+        &resolved,
+        today,
+        nominal_payday,
+        &outgoings,
+        None,
+    )
+    .await;
+    let yearly_bills_reserve = match yearly_reserve_info {
+        Some(info) if info.calc.monthly_saving >= 0.005 => {
+            Pence::from_pounds_f32(info.calc.monthly_saving)
+        }
+        _ => Pence::ZERO,
+    };
+
+    let spending_plan_total = selected_plan
+        .as_ref()
+        .map(|p| p.total)
+        .unwrap_or(Pence::ZERO);
+    let monthly_burn = spending_plan_total + recurring_outgoings + yearly_bills_reserve;
+    let runway = compute_runway_projection(pot, monthly_burn, today);
+
+    Ok(SavingsOnlySnapshot {
+        user_id: resolved,
+        today,
+        is_time_travel,
+        settings,
+        is_living_off_savings,
+        nominal_payday,
+        anchored_payday_date,
+        pot,
+        recurring_outgoings,
+        yearly_bills_reserve,
+        spending_plan_total,
+        monthly_burn,
+        runway,
+        plan_options,
+        selected_plan,
+        selected_plan_key,
+        included_accounts,
+        excluded_accounts,
+    })
+}
+
+pub fn build_status_json(
+    user_id: &str,
+    ctx: &EffectiveIncomeContext,
+    today: NaiveDate,
+) -> Value {
+    let anchored_payday_date =
+        crate::anchoring::get_actual_payday_date(ctx.nominal_payday, today.year(), today.month())
+            .format("%Y-%m-%d")
+            .to_string();
+
+    serde_json::json!({
+        "enabled": ctx.is_living_off_savings,
+        "authenticated": true,
+        "userId": user_id,
+        "payday": ctx.nominal_payday,
+        "anchoredPaydayDate": anchored_payday_date,
+        "potPence": ctx.short_term_savings_pot.as_pence(),
+        "monthlyBurnPence": ctx.incoming_total.as_pence(),
+        "fullMonths": ctx.runway.full_months,
+        "remDays": ctx.runway.rem_days,
+        "decimalMonths": ctx.runway.decimal_months,
+        "estimatedRunoutDate": ctx.runway.estimated_runout_date.map(|d| d.format("%Y-%m-%d").to_string()),
+        "status": runway_status_str(ctx.runway.status),
+        "spendingPlanName": ctx.selected_plan.as_ref().map(|p| p.name.clone()),
+    })
+}
+
+pub fn unauthenticated_status_json() -> Value {
+    serde_json::json!({
+        "enabled": false,
+        "authenticated": false,
+        "userId": "guest",
+        "payday": 1,
+        "anchoredPaydayDate": Value::Null,
+        "potPence": 0,
+        "monthlyBurnPence": 0,
+        "fullMonths": 0,
+        "remDays": 0,
+        "decimalMonths": 0.0,
+        "estimatedRunoutDate": Value::Null,
+        "status": "no_burn",
+        "spendingPlanName": Value::Null,
+    })
+}
+
+pub async fn get_savings_only_page(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, (StatusCode, String)> {
+    if !crate::management::is_authenticated(&headers)
+        && !query.contains_key("userId")
+        && !query.contains_key("user_id")
+    {
+        return Ok(crate::landing::auth_redirect(Some("/savingsOnly"))
+            .await
+            .into_response());
+    }
+
+    let raw_uid = crate::pot::get_user_id_from_headers_or_default(
+        &headers,
+        query
+            .get("userId")
+            .or_else(|| query.get("user_id"))
+            .map(|s| s.as_str()),
+    );
+    let (today, is_time_travel) = crate::time_travel::get_effective_date(&headers);
+
+    let snap = load_savings_only_snapshot(
+        &state.pool,
+        &raw_uid,
+        query.get("plan").map(|s| s.as_str()),
+        today,
+        is_time_travel,
+    )
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let tmpl = SavingsOnlyTemplate {
+        is_living_off_savings: snap.is_living_off_savings,
+        nominal_payday: snap.nominal_payday,
+        anchored_payday_display: snap.anchored_payday_date.format("%-d %b %Y").to_string(),
+        today_iso: snap.today.format("%Y-%m-%d").to_string(),
+        pot: snap.pot,
+        recurring_outgoings: snap.recurring_outgoings,
+        yearly_bills_reserve: snap.yearly_bills_reserve,
+        spending_plan_total: snap.spending_plan_total,
+        monthly_burn: snap.monthly_burn,
+        runway: snap.runway,
+        plan_options: snap.plan_options,
+        selected_plan_key: snap.selected_plan_key,
+        included_accounts: snap.included_accounts,
+        excluded_accounts: snap.excluded_accounts,
+    };
+
+    tmpl.render()
+        .map(|h| Html(h).into_response())
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+pub async fn get_savings_only_api(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, (StatusCode, String)> {
+    if !crate::management::is_authenticated(&headers)
+        && !query.contains_key("userId")
+        && !query.contains_key("user_id")
+    {
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Unauthorized" })),
+        )
+            .into_response());
+    }
+
+    let raw_uid = crate::pot::get_user_id_from_headers_or_default(
+        &headers,
+        query
+            .get("userId")
+            .or_else(|| query.get("user_id"))
+            .map(|s| s.as_str()),
+    );
+    let (today, is_time_travel) = crate::time_travel::get_effective_date(&headers);
+
+    let snap = load_savings_only_snapshot(
+        &state.pool,
+        &raw_uid,
+        query.get("plan").map(|s| s.as_str()),
+        today,
+        is_time_travel,
+    )
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Json(serde_json::json!({
+        "userId": snap.user_id,
+        "today": snap.today.format("%Y-%m-%d").to_string(),
+        "isTimeTravel": snap.is_time_travel,
+        "settings": snap.settings,
+        "isLivingOffSavings": snap.is_living_off_savings,
+        "nominalPayday": snap.nominal_payday,
+        "anchoredPaydayDate": snap.anchored_payday_date.format("%Y-%m-%d").to_string(),
+        "pot": snap.pot,
+        "potPence": snap.pot.as_pence(),
+        "accounts": snap.included_accounts,
+        "excludedAccounts": snap.excluded_accounts,
+        "spendingPlans": snap.plan_options,
+        "selectedPlanKey": snap.selected_plan_key,
+        "selectedPlan": snap.selected_plan,
+        "burnBreakdown": {
+            "spendingPlan": snap.spending_plan_total,
+            "spendingPlanPence": snap.spending_plan_total.as_pence(),
+            "recurringOutgoings": snap.recurring_outgoings,
+            "recurringOutgoingsPence": snap.recurring_outgoings.as_pence(),
+            "yearlyBillsReserve": snap.yearly_bills_reserve,
+            "yearlyBillsReservePence": snap.yearly_bills_reserve.as_pence(),
+            "totalMonthlyBurn": snap.monthly_burn,
+            "totalMonthlyBurnPence": snap.monthly_burn.as_pence(),
+        },
+        "runway": {
+            "potPence": snap.runway.pot.as_pence(),
+            "monthlyBurnPence": snap.runway.monthly_burn.as_pence(),
+            "fullMonths": snap.runway.full_months,
+            "remDays": snap.runway.rem_days,
+            "decimalMonths": snap.runway.decimal_months,
+            "estimatedRunoutDate": snap.runway.estimated_runout_date.map(|d| d.format("%Y-%m-%d").to_string()),
+            "status": runway_status_str(snap.runway.status),
+        }
+    }))
+    .into_response())
+}
+
+pub async fn get_savings_only_status_api(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    if !crate::management::is_authenticated(&headers)
+        && !query.contains_key("userId")
+        && !query.contains_key("user_id")
+    {
+        return Ok(Json(unauthenticated_status_json()));
+    }
+
+    let raw_uid = crate::pot::get_user_id_from_headers_or_default(
+        &headers,
+        query
+            .get("userId")
+            .or_else(|| query.get("user_id"))
+            .map(|s| s.as_str()),
+    );
+    let resolved = crate::spog::resolve_user_id(&state.pool, &raw_uid).await;
+    let (today, is_time_travel) = crate::time_travel::get_effective_date(&headers);
+    let as_of = if is_time_travel { Some(today) } else { None };
+
+    let ctx = resolve_effective_income_context(&state.pool, &resolved, as_of)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Json(build_status_json(&resolved, &ctx, today)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -864,5 +1269,112 @@ mod tests {
         assert_eq!(clamp_payday(-10), 1);
         assert_eq!(clamp_payday(35), 31);
         assert_eq!(clamp_payday(15), 15);
+    }
+
+    #[test]
+    fn test_template_rendering_and_status_json_contract() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let runway = compute_runway_projection(
+            Pence::from_pence(250_000),
+            Pence::from_pence(100_000),
+            today,
+        );
+
+        assert_eq!(runway_status_str(runway.status), "ok");
+        assert_eq!(format_runway_months_days(&runway), "2 months, 14 days");
+        assert_eq!(format_runway_decimal_months(&runway), "2.5 months");
+        assert_eq!(format_runway_end_date(&runway), "Est. until 16 Feb 2027");
+
+        let plan = SpendingPlanOptionDto {
+            key: "gruelling".to_string(),
+            name: "Gruelling".to_string(),
+            total: Pence::from_pence(GRUELLING_TOTAL_PENCE),
+            sections: vec![("Food".to_string(), Pence::from_pence(GRUELLING_TOTAL_PENCE), None)],
+            source: "builtin".to_string(),
+        };
+
+        let tmpl = SavingsOnlyTemplate {
+            is_living_off_savings: true,
+            nominal_payday: 25,
+            anchored_payday_display: "24 Dec 2026".to_string(),
+            today_iso: "2026-12-02".to_string(),
+            pot: Pence::from_pence(250_000),
+            recurring_outgoings: Pence::from_pence(50_000),
+            yearly_bills_reserve: Pence::from_pence(28_333),
+            spending_plan_total: Pence::from_pence(GRUELLING_TOTAL_PENCE),
+            monthly_burn: Pence::from_pence(100_000),
+            runway: runway.clone(),
+            plan_options: vec![plan.clone()],
+            selected_plan_key: "gruelling".to_string(),
+            included_accounts: vec![SavingsOnlyAccountDto {
+                id: 1,
+                name: "Emergency Pot".to_string(),
+                nickname: None,
+                latest_balance: Pence::from_pence(250_000),
+                latest_balance_timestamp: Some(1_700_000_000),
+                time_ago: "today".to_string(),
+                excluded_reason: None,
+            }],
+            excluded_accounts: vec![SavingsOnlyAccountDto {
+                id: 2,
+                name: "Yearly Bills".to_string(),
+                nickname: None,
+                latest_balance: Pence::from_pence(120_000),
+                latest_balance_timestamp: Some(1_700_000_000),
+                time_ago: "today".to_string(),
+                excluded_reason: Some("Yearly Bills Reserve".to_string()),
+            }],
+        };
+
+        let html = tmpl.render().expect("SavingsOnlyTemplate should render cleanly");
+        assert!(html.contains("id=\"runway-months-days\""));
+        assert!(html.contains("2 months, 14 days"));
+        assert!(html.contains("id=\"runway-decimal-months\""));
+        assert!(html.contains("2.5 months"));
+        assert!(html.contains("id=\"runway-end-date\""));
+        assert!(html.contains("Est. until 16 Feb 2027"));
+        assert!(html.contains("id=\"savings-only-pot-total\""));
+        assert!(html.contains("id=\"savings-only-plan-select\""));
+        assert!(html.contains("id=\"burn-spending-plan\""));
+        assert!(html.contains("id=\"burn-monthly-total\""));
+        assert!(html.contains("Yearly Bills Reserve"));
+        assert!(html.contains("savings-only."));
+
+        let ctx = EffectiveIncomeContext {
+            is_living_off_savings: true,
+            savings_plan_paused: true,
+            nominal_payday: 25,
+            incoming_total: Pence::from_pence(100_000),
+            recurring_outgoings: Pence::from_pence(50_000),
+            yearly_bills_reserve: Pence::from_pence(28_333),
+            spending_plan_total: Pence::from_pence(GRUELLING_TOTAL_PENCE),
+            selected_plan: Some(plan),
+            short_term_savings_pot: Pence::from_pence(250_000),
+            runway,
+            settings: LivingOffSavingsSettings {
+                enabled: true,
+                payday: 25,
+                plan_key: "gruelling".to_string(),
+            },
+        };
+
+        let status = build_status_json("user-1", &ctx, today);
+        assert_eq!(status["enabled"], true);
+        assert_eq!(status["userId"], "user-1");
+        assert_eq!(status["payday"], 25);
+        assert_eq!(status["anchoredPaydayDate"], "2026-12-24");
+        assert_eq!(status["potPence"], 250_000);
+        assert_eq!(status["monthlyBurnPence"], 100_000);
+        assert_eq!(status["fullMonths"], 2);
+        assert_eq!(status["remDays"], 14);
+        assert_eq!(status["decimalMonths"], 2.5);
+        assert_eq!(status["estimatedRunoutDate"], "2027-02-16");
+        assert_eq!(status["status"], "ok");
+        assert_eq!(status["spendingPlanName"], "Gruelling");
+
+        let guest = unauthenticated_status_json();
+        assert_eq!(guest["enabled"], false);
+        assert_eq!(guest["authenticated"], false);
+        assert_eq!(guest["status"], "no_burn");
     }
 }
