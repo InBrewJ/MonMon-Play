@@ -1500,13 +1500,35 @@ pub async fn get_accounts_spent_sum_map(
     map
 }
 
+fn resolve_cycle_income_and_allowance(
+    is_current: bool,
+    base_monthly_income: f32,
+    base_cycle_allowance: f32,
+    income_ctx: &crate::savings_only::EffectiveIncomeContext,
+) -> (f32, Pence, f32) {
+    if is_current && income_ctx.is_living_off_savings {
+        let m_inc = ((income_ctx.incoming_total.to_pounds_f32() * 100.0).round()) / 100.0;
+        let c_allow = income_ctx.spending_plan_total.to_pounds_f32();
+        (m_inc, income_ctx.incoming_total, c_allow)
+    } else {
+        (
+            base_monthly_income,
+            Pence::from_pounds_f32(base_monthly_income),
+            base_cycle_allowance,
+        )
+    }
+}
+
 pub async fn calculate_historic_cycles(
     pool: &PgPool,
     user_id: &str,
     _num_cycles: usize,
 ) -> Result<Vec<HistoricCycleDto>, sqlx::Error> {
     let spog = crate::spog::calculate_spog(pool, user_id).await?;
-    let nominal_payday = spog.next_pay_day.max(1);
+    let income_ctx = crate::savings_only::resolve_effective_income_context(pool, user_id, None).await?;
+    let nominal_payday = crate::savings_only::resolve_effective_nominal_payday(pool, user_id, None)
+        .await
+        .max(1);
     let today = Local::now().date_naive();
 
     let accounts_rows = sqlx::query(
@@ -1881,10 +1903,22 @@ pub async fn calculate_historic_cycles(
         } else {
             incomings.iter().filter(|i| !i.archived).collect()
         };
-        let cycle_allowance = calculate_monthly_allowance(&allowance_incomings, &outgoings, &plans, curr_cycle_start);
+        let base_cycle_allowance =
+            calculate_monthly_allowance(&allowance_incomings, &outgoings, &plans, curr_cycle_start);
+        let (monthly_income, monthly_income_pence, cycle_allowance) =
+            resolve_cycle_income_and_allowance(
+                is_current,
+                monthly_income,
+                base_cycle_allowance,
+                &income_ctx,
+            );
 
         let pot_allowance_pence = if is_current {
-            spog.surplus
+            if income_ctx.is_living_off_savings {
+                income_ctx.spending_plan_total
+            } else {
+                spog.surplus
+            }
         } else if cycle_allowance > 0.0 {
             Pence::from_pounds_f32(cycle_allowance)
         } else if let Some(ref p) = active_pot {
@@ -1902,7 +1936,6 @@ pub async fn calculate_historic_cycles(
             Pence::from_pounds_f32(monthly_income)
         };
         let pot_allowance = pot_allowance_pence.to_pounds_f32();
-        let monthly_income_pence = Pence::from_pounds_f32(monthly_income);
 
         let pot_pace = compute_pot_pace_metrics(
             pot_spent_pence,
@@ -3419,5 +3452,49 @@ mod tests {
             .map(|i| i.id)
             .collect();
         assert_eq!(active_payday, vec![11]);
+    }
+
+    #[test]
+    fn test_resolve_cycle_income_and_allowance_overrides_current_only() {
+        use crate::savings_only::{
+            compute_runway_projection, EffectiveIncomeContext, LivingOffSavingsSettings,
+        };
+
+        let today = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let active_ctx = EffectiveIncomeContext {
+            is_living_off_savings: true,
+            savings_plan_paused: true,
+            nominal_payday: 1,
+            incoming_total: Pence::from_pounds_f64(1650.0),
+            recurring_outgoings: Pence::from_pounds_f64(900.0),
+            yearly_bills_reserve: Pence::from_pounds_f64(150.0),
+            spending_plan_total: Pence::from_pounds_f64(600.0),
+            selected_plan: None,
+            short_term_savings_pot: Pence::from_pounds_f64(9000.0),
+            runway: compute_runway_projection(
+                Pence::from_pounds_f64(9000.0),
+                Pence::from_pounds_f64(1650.0),
+                today,
+            ),
+            settings: LivingOffSavingsSettings {
+                enabled: true,
+                payday: 1,
+                plan_key: "active_pot".to_string(),
+            },
+        };
+
+        // Current in-progress cycle gets Living off Savings income & spending plan allowance
+        let (curr_inc, curr_inc_pence, curr_allow) =
+            resolve_cycle_income_and_allowance(true, 3200.0, 1200.0, &active_ctx);
+        assert_eq!(curr_inc, 1650.0);
+        assert_eq!(curr_inc_pence, Pence::from_pounds_f64(1650.0));
+        assert_eq!(curr_allow, 600.0);
+
+        // Completed historical cycle remains untouched
+        let (past_inc, past_inc_pence, past_allow) =
+            resolve_cycle_income_and_allowance(false, 3200.0, 1200.0, &active_ctx);
+        assert_eq!(past_inc, 3200.0);
+        assert_eq!(past_inc_pence, Pence::from_pounds_f64(3200.0));
+        assert_eq!(past_allow, 1200.0);
     }
 }

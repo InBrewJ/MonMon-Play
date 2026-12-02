@@ -498,6 +498,11 @@
                     <span class="kpi-label"><i class="fas fa-wallet" style="color: #10b981; margin-right: 4px;"></i> From: {{ w.source_account_name }}</span>
                     <span class="kpi-value">£{{ w.source_account_balance_formatted }}</span>
                     <span class="kpi-subtext">Current available balance</span>
+                    {% if w.living_off_savings_active %}
+                    <span class="coverage-pill pill-amber" id="transfers-{{ tab_key }}-los-source-badge" style="align-self: flex-start; margin-top: 4px;">
+                        <i class="fas fa-piggy-bank"></i> Living off Savings Drawdown
+                    </span>
+                    {% endif %}
                 </div>
                 <div class="kpi-box">
                     <span class="kpi-label"><i class="fas fa-hourglass-half" style="color: #f59e0b; margin-right: 4px;"></i> Balance After {% if w.direct_commitments_total > 0.005 %}Obligations{% else %}Transfers{% endif %}</span>
@@ -587,10 +592,10 @@
                 <div style="margin-top: 14px; padding-top: 12px; border-top: 1px dashed rgba(245, 158, 11, 0.25);">
                     <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
                         <span style="font-size: 0.85rem; font-weight: 700; color: #f59e0b; display: inline-flex; align-items: center; gap: 6px;">
-                            <i class="fas fa-layer-group"></i> Liquidity Funding Waterfall: Secondary Accounts &rarr; Salary Account
+                            <i class="fas fa-layer-group"></i> Liquidity Funding Waterfall: Secondary Accounts &rarr; {% if w.living_off_savings_active %}{{ w.source_account_name }}{% else %}Salary Account{% endif %}
                         </span>
                         <span style="font-size: 0.76rem; color: var(--text-muted, #94a3b8);">
-                            Prioritises liquid savings &rarr; secondary debit &rarr; available credit headroom before deficit
+                            {% if w.living_off_savings_active %}Prioritises remaining short-term savings &rarr; secondary debit &rarr; available credit headroom before deficit{% else %}Prioritises liquid savings &rarr; secondary debit &rarr; available credit headroom before deficit{% endif %}
                         </span>
                     </div>
 

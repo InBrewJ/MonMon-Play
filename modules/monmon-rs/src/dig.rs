@@ -300,19 +300,10 @@ pub async fn build_dig_data(
     }
 
     // 3. Resolve nominal payday
-    let payday_row = sqlx::query(
-        "SELECT incomingmonthday FROM incoming WHERE (userid = $1 OR user_id = $1) AND archived = false AND payday = true ORDER BY id ASC LIMIT 1"
-    )
-    .bind(user_id)
-    .fetch_optional(pool)
-    .await
-    .unwrap_or(None);
-
-    let nominal_payday: u32 = payday_row
-        .and_then(|r| r.try_get::<i32, _>("incomingmonthday").ok())
-        .filter(|&d| d >= 1 && d <= 31)
-        .map(|d| d as u32)
-        .unwrap_or(1);
+    let nominal_payday: u32 =
+        crate::savings_only::resolve_effective_nominal_payday(pool, user_id, None)
+            .await
+            .max(1) as u32;
 
     let today = Local::now().date_naive();
     let cycles = compute_cycles(today, nominal_payday);

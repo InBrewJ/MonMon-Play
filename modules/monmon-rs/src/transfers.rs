@@ -504,6 +504,372 @@ pub fn calculate_outgoings_funding_plan(
     plan
 }
 
+/// Selects the highest-balance non-earmarked `SHORT_TERM_SAVINGS` account as the primary
+/// Living off Savings drawdown source, falling back to `"Short-Term Savings Pot"` (`£0.00`)
+/// when no positive-balance non-earmarked account is available.
+pub fn select_living_off_savings_source(
+    included_accounts: &[crate::savings_only::SavingsOnlyAccountDto],
+) -> (Option<i64>, String, f32) {
+    let best = included_accounts.iter().max_by(|a, b| {
+        a.latest_balance
+            .cmp(&b.latest_balance)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+
+    match best {
+        Some(acc) if acc.latest_balance > crate::money::Pence::ZERO => (
+            Some(acc.id),
+            acc.name.clone(),
+            acc.latest_balance.to_pounds_f32(),
+        ),
+        _ => (None, "Short-Term Savings Pot".to_string(), 0.0),
+    }
+}
+
+/// Builds Tier-1 `SAVINGS` liquidity pool entries strictly from remaining non-earmarked
+/// `SHORT_TERM_SAVINGS` accounts, excluding the chosen primary source account so it is never
+/// double-counted in the waterfall.
+pub fn build_living_off_savings_sts_pool(
+    included_accounts: &[crate::savings_only::SavingsOnlyAccountDto],
+    source_acc_id: Option<i64>,
+) -> (Vec<LiquidityPoolItem>, f32) {
+    let mut items: Vec<&crate::savings_only::SavingsOnlyAccountDto> = included_accounts
+        .iter()
+        .filter(|a| Some(a.id) != source_acc_id && a.latest_balance > crate::money::Pence::ZERO)
+        .collect();
+    items.sort_by(|a, b| {
+        b.latest_balance
+            .cmp(&a.latest_balance)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let mut total_savings = 0.0f32;
+    let pool = items
+        .into_iter()
+        .filter_map(|acc| {
+            let bal = acc.latest_balance.to_pounds_f32();
+            if bal <= 0.005 {
+                return None;
+            }
+            total_savings += bal;
+            Some(LiquidityPoolItem {
+                id: acc.id,
+                name: acc.name.clone(),
+                account_type: "SAVINGS".to_string(),
+                tier: 1,
+                initial_bal: bal,
+                remaining_bal: bal,
+            })
+        })
+        .collect();
+
+    (pool, (total_savings * 100.0).round() / 100.0)
+}
+
+fn serialize_plan_sections_json(
+    sections: &[(String, crate::money::Pence, Option<i64>)],
+) -> String {
+    let arr: Vec<Value> = sections
+        .iter()
+        .map(|(heading, amt, acc_id)| {
+            serde_json::json!({
+                "heading": heading,
+                "amount": amt.to_pounds_f64(),
+                "accountId": acc_id,
+            })
+        })
+        .collect();
+    serde_json::to_string(&arr).unwrap_or_else(|_| "[]".to_string())
+}
+
+#[derive(Debug, Clone)]
+pub struct PaydayCoverageResult {
+    #[allow(dead_code)]
+    pub income_alone_covers: bool,
+    pub show_coverage_indicator: bool,
+    pub coverage_title: String,
+    pub coverage_badge_text: String,
+    pub coverage_badge_css: String,
+    pub coverage_description: String,
+    pub savings_needed_to_topup: f32,
+    pub is_fully_covered: bool,
+    pub funding_cushion: f32,
+    pub total_funding_capacity: f32,
+    pub outgoings_funding_plan: Vec<OutgoingsFundingStepDto>,
+}
+
+/// Evaluates commitment coverage and runs the 4-tier liquidity waterfall.
+/// When `living_off_savings_active` is true, salary `monthly_income` is ignored (treated as `£0.00`),
+/// the primary source `SHORT_TERM_SAVINGS` balance funds commitments first, and any shortfall draws
+/// honestly across `liquidity_pool` (remaining non-earmarked `SHORT_TERM_SAVINGS`, debit, credit).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_payday_coverage_and_waterfall(
+    living_off_savings_active: bool,
+    monthly_income_rounded: f32,
+    source_acc_id: Option<i64>,
+    source_acc_name: &str,
+    source_acc_type: &str,
+    source_acc_bal: f32,
+    total_commitments_rounded: f32,
+    total_transfers_rounded: f32,
+    direct_commitments_total: f32,
+    direct_outgoings_total: f32,
+    has_source_overdraft: bool,
+    direct_pot_total: f32,
+    total_savings: f32,
+    total_debit: f32,
+    total_credit: f32,
+    liquidity_pool: Vec<LiquidityPoolItem>,
+) -> PaydayCoverageResult {
+    let tier1_covered = if living_off_savings_active {
+        ((source_acc_bal.max(0.0) * 100.0).round()) / 100.0
+    } else {
+        monthly_income_rounded
+    };
+
+    let total_funding_capacity =
+        ((tier1_covered + total_savings + total_debit + total_credit) * 100.0).round() / 100.0;
+
+    let income_alone_covers = total_commitments_rounded <= 0.005
+        || (!living_off_savings_active && monthly_income_rounded >= (total_commitments_rounded - 0.005));
+
+    if income_alone_covers {
+        let cushion = if living_off_savings_active {
+            ((tier1_covered + total_savings - total_commitments_rounded).max(0.0) * 100.0).round() / 100.0
+        } else {
+            ((monthly_income_rounded - total_commitments_rounded).max(0.0) * 100.0).round() / 100.0
+        };
+        return PaydayCoverageResult {
+            income_alone_covers: true,
+            show_coverage_indicator: false,
+            coverage_title: String::new(),
+            coverage_badge_text: String::new(),
+            coverage_badge_css: "pill-green".to_string(),
+            coverage_description: String::new(),
+            savings_needed_to_topup: 0.0,
+            is_fully_covered: true,
+            funding_cushion: cushion,
+            total_funding_capacity,
+            outgoings_funding_plan: Vec::new(),
+        };
+    }
+
+    let topup = ((total_commitments_rounded - tier1_covered).max(0.0) * 100.0).round() / 100.0;
+    let capacity_savings = ((tier1_covered + total_savings) * 100.0).round() / 100.0;
+    let capacity_debit = ((capacity_savings + total_debit) * 100.0).round() / 100.0;
+    let capacity_credit = ((capacity_debit + total_credit) * 100.0).round() / 100.0;
+
+    if living_off_savings_active && tier1_covered >= (total_commitments_rounded - 0.005) {
+        let cushion = ((capacity_savings - total_commitments_rounded) * 100.0).round() / 100.0;
+        let desc = format!(
+            "Living off Savings active (no salary income) • £{:.2} commitments covered directly by {} (Balance: £{:.2})",
+            total_commitments_rounded, source_acc_name, tier1_covered
+        );
+        return PaydayCoverageResult {
+            income_alone_covers: false,
+            show_coverage_indicator: true,
+            coverage_title: "Outgoings & Transfers Covered by Short-Term Savings".to_string(),
+            coverage_badge_text: format!("£{:.2} from Savings", total_commitments_rounded),
+            coverage_badge_css: "pill-green".to_string(),
+            coverage_description: desc,
+            savings_needed_to_topup: 0.0,
+            is_fully_covered: true,
+            funding_cushion: cushion,
+            total_funding_capacity,
+            outgoings_funding_plan: Vec::new(),
+        };
+    }
+
+    if capacity_savings >= (total_commitments_rounded - 0.005) {
+        let cushion = ((capacity_savings - total_commitments_rounded) * 100.0).round() / 100.0;
+        let (title, badge, desc) = if living_off_savings_active {
+            (
+                "Primary Savings Topped Up by Short-Term Savings".to_string(),
+                format!("£{:.2} from Other Savings", topup),
+                format!(
+                    "{} (£{:.2}) covers part of £{:.2} commitments • £{:.2} needed from remaining non-earmarked short-term savings (Available: £{:.2})",
+                    source_acc_name, tier1_covered, total_commitments_rounded, topup, total_savings
+                ),
+            )
+        } else if monthly_income_rounded > 0.005 {
+            let t = if direct_commitments_total > 0.005 {
+                "Income Partially Covers Outgoings & Transfers (Savings Top-Up Needed)".to_string()
+            } else {
+                "Income Partially Covers Transfers (Savings Top-Up Needed)".to_string()
+            };
+            let d = if direct_commitments_total > 0.005 {
+                let direct_label = format_direct_commitments_short_label(
+                    direct_outgoings_total > 0.005,
+                    has_source_overdraft,
+                    direct_pot_total > 0.005,
+                );
+                format!(
+                    "Incoming (£{:.2}) covers part of the £{:.2} commitments (£{:.2} transfers + £{:.2} {}) • £{:.2} needed from savings to top up (Available Savings: £{:.2})",
+                    monthly_income_rounded, total_commitments_rounded, total_transfers_rounded, direct_commitments_total, direct_label, topup, total_savings
+                )
+            } else {
+                format!(
+                    "Incoming (£{:.2}) covers part of the £{:.2} transfers • £{:.2} needed from savings to top up (Available Savings: £{:.2})",
+                    monthly_income_rounded, total_transfers_rounded, topup, total_savings
+                )
+            };
+            (t, format!("£{:.2} from Savings", topup), d)
+        } else {
+            (
+                "Outgoings & Transfers Covered by Savings".to_string(),
+                format!("£{:.2} from Savings", topup),
+                format!(
+                    "No income detected • £{:.2} fully covered by available savings (Total Savings: £{:.2})",
+                    topup, total_savings
+                ),
+            )
+        };
+        let plan = calculate_outgoings_funding_plan(
+            source_acc_id,
+            source_acc_name,
+            source_acc_type,
+            liquidity_pool,
+            Some(topup),
+        );
+        return PaydayCoverageResult {
+            income_alone_covers: false,
+            show_coverage_indicator: true,
+            coverage_title: title,
+            coverage_badge_text: badge,
+            coverage_badge_css: "pill-amber".to_string(),
+            coverage_description: desc,
+            savings_needed_to_topup: topup,
+            is_fully_covered: true,
+            funding_cushion: cushion,
+            total_funding_capacity,
+            outgoings_funding_plan: plan,
+        };
+    }
+
+    if capacity_debit >= (total_commitments_rounded - 0.005) {
+        let cushion = ((capacity_debit - total_commitments_rounded) * 100.0).round() / 100.0;
+        let debit_needed = ((total_commitments_rounded - capacity_savings) * 100.0).round() / 100.0;
+        let (title, desc) = if living_off_savings_active {
+            (
+                "Short-Term Savings Exhausted: Shortfall Filled by Debit Cash".to_string(),
+                format!(
+                    "Primary ({} £{:.2}) and remaining Short-Term Savings (£{:.2}) exhausted • £{:.2} drawn from secondary debit/escrow accounts to cover commitments (Available Cash: £{:.2})",
+                    source_acc_name, tier1_covered, total_savings, debit_needed, total_debit
+                ),
+            )
+        } else {
+            (
+                "Savings Exhausted: Shortfall Filled by Debit Cash".to_string(),
+                format!(
+                    "Income (£{:.2}) and Savings (£{:.2}) exhausted • £{:.2} drawn from secondary debit/escrow accounts to cover commitments (Available Cash: £{:.2})",
+                    monthly_income_rounded, total_savings, debit_needed, total_debit
+                ),
+            )
+        };
+        let plan = calculate_outgoings_funding_plan(
+            source_acc_id,
+            source_acc_name,
+            source_acc_type,
+            liquidity_pool,
+            Some(topup),
+        );
+        return PaydayCoverageResult {
+            income_alone_covers: false,
+            show_coverage_indicator: true,
+            coverage_title: title,
+            coverage_badge_text: format!("£{:.2} from Savings & Cash", topup),
+            coverage_badge_css: "pill-cyan".to_string(),
+            coverage_description: desc,
+            savings_needed_to_topup: topup,
+            is_fully_covered: true,
+            funding_cushion: cushion,
+            total_funding_capacity,
+            outgoings_funding_plan: plan,
+        };
+    }
+
+    if capacity_credit >= (total_commitments_rounded - 0.005) {
+        let cushion = ((capacity_credit - total_commitments_rounded) * 100.0).round() / 100.0;
+        let credit_needed = ((total_commitments_rounded - capacity_debit) * 100.0).round() / 100.0;
+        let (title, desc) = if living_off_savings_active {
+            (
+                "Short-Term Savings Exhausted: Shortfall Covered by Credit".to_string(),
+                format!(
+                    "Primary ({} £{:.2}), remaining Short-Term Savings (£{:.2}), and Debit cash (£{:.2}) are fully committed • £{:.2} shortfall absorbed by available credit headroom (£{:.2} available across cards)",
+                    source_acc_name, tier1_covered, total_savings, total_debit, credit_needed, total_credit
+                ),
+            )
+        } else {
+            (
+                "Income & Savings Exhausted: Shortfall Covered by Credit".to_string(),
+                format!(
+                    "Income (£{:.2}), Savings (£{:.2}), and Debit cash (£{:.2}) are fully committed • £{:.2} shortfall absorbed by available credit headroom (£{:.2} available across cards)",
+                    monthly_income_rounded, total_savings, total_debit, credit_needed, total_credit
+                ),
+            )
+        };
+        let plan = calculate_outgoings_funding_plan(
+            source_acc_id,
+            source_acc_name,
+            source_acc_type,
+            liquidity_pool,
+            Some(topup),
+        );
+        return PaydayCoverageResult {
+            income_alone_covers: false,
+            show_coverage_indicator: true,
+            coverage_title: title,
+            coverage_badge_text: format!("£{:.2} on Credit Buffer", credit_needed),
+            coverage_badge_css: "pill-purple".to_string(),
+            coverage_description: desc,
+            savings_needed_to_topup: topup,
+            is_fully_covered: true,
+            funding_cushion: cushion,
+            total_funding_capacity,
+            outgoings_funding_plan: plan,
+        };
+    }
+
+    let deficit = ((total_commitments_rounded - capacity_credit) * 100.0).round() / 100.0;
+    let (title, desc) = if living_off_savings_active {
+        (
+            "Transfer & Outgoings Shortfall: Insufficient Short-Term Savings & Credit".to_string(),
+            format!(
+                "Primary ({} £{:.2}), remaining Short-Term Savings (£{:.2}), cash (£{:.2}), and available credit (£{:.2}) are exhausted • £{:.2} unavoidable shortfall remaining to cover £{:.2} commitments",
+                source_acc_name, tier1_covered, total_savings, total_debit, total_credit, deficit, total_commitments_rounded
+            ),
+        )
+    } else {
+        (
+            "Transfer & Outgoings Shortfall: Insufficient Income, Savings & Credit".to_string(),
+            format!(
+                "All income (£{:.2}), savings (£{:.2}), cash (£{:.2}), and available credit (£{:.2}) are exhausted • £{:.2} unavoidable shortfall remaining to cover £{:.2} commitments",
+                monthly_income_rounded, total_savings, total_debit, total_credit, deficit, total_commitments_rounded
+            ),
+        )
+    };
+    let plan = calculate_outgoings_funding_plan(
+        source_acc_id,
+        source_acc_name,
+        source_acc_type,
+        liquidity_pool,
+        Some(if living_off_savings_active { topup } else { capacity_credit }),
+    );
+    PaydayCoverageResult {
+        income_alone_covers: false,
+        show_coverage_indicator: true,
+        coverage_title: title,
+        coverage_badge_text: format!("-£{:.2} Deficit", deficit),
+        coverage_badge_css: "pill-red".to_string(),
+        coverage_description: desc,
+        savings_needed_to_topup: topup,
+        is_fully_covered: false,
+        funding_cushion: deficit,
+        total_funding_capacity,
+        outgoings_funding_plan: plan,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PaydayWindowDto {
@@ -565,6 +931,8 @@ pub struct PaydayWindowDto {
     pub pot_items: Vec<PaydayTransferItemDto>,
     pub savings_items: Vec<PaydayTransferItemDto>,
     pub items: Vec<PaydayTransferItemDto>,
+    #[serde(default)]
+    pub living_off_savings_active: bool,
 }
 
 impl PaydayWindowDto {
@@ -615,42 +983,59 @@ pub async fn calculate_payday_window(
     let is_today = today == payday_date;
     let days_away = (payday_date - today).num_days() as i32;
 
-    // 1. Identify primary source salary account
-    let source_acc_row = sqlx::query(
-        r#"
-        SELECT a.id, a.name, a.type,
-               COALESCE((SELECT value FROM balance b WHERE b.account_id = a.id AND (b.archived IS NULL OR b.archived = false) ORDER BY b.timestamp DESC LIMIT 1), 0.0)::real AS bal
-        FROM account a
-        WHERE (a.userid = $1 OR a.user_id = $1)
-          AND (a.archived IS NULL OR a.archived = false)
-          AND (
-            a.id IN (
-                SELECT account_id FROM incoming
-                WHERE (userid = $1 OR user_id = $1)
-                  AND (archived IS NULL OR archived = false)
-                  AND (payday = true OR type = 'SALARY')
-                  AND account_id IS NOT NULL
-            )
-            OR a.type IN ('CURRENT', 'DEBIT')
-          )
-        ORDER BY
-            CASE WHEN a.type = 'DEBIT' THEN 0 WHEN a.type = 'CURRENT' THEN 1 ELSE 2 END,
-            a.id ASC
-        LIMIT 1
-        "#,
-    )
-    .bind(resolved_uid)
-    .fetch_optional(pool)
-    .await?;
+    let income_ctx = crate::savings_only::resolve_effective_income_context(pool, resolved_uid, None).await?;
+    let living_off_savings_active = income_ctx.is_living_off_savings;
 
-    let (source_acc_id, source_acc_name, source_acc_type, source_acc_bal) = match source_acc_row {
-        Some(r) => (
-            Some(r.get::<i64, _>("id")),
-            r.get::<String, _>("name"),
-            r.get::<String, _>("type"),
-            r.get::<f32, _>("bal"),
-        ),
-        None => (None, "Main Current Account".to_string(), "DEBIT".to_string(), 0.0f32),
+    // 1. Identify primary source account (highest non-earmarked SHORT_TERM_SAVINGS in Living off Savings mode;
+    //    salary / primary current account otherwise).
+    let (included_sts_accounts, excluded_sts_accounts) = if living_off_savings_active {
+        let (inc, exc, _) =
+            crate::savings_only::load_savings_only_accounts(pool, resolved_uid).await?;
+        (inc, exc)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    let (source_acc_id, source_acc_name, source_acc_type, source_acc_bal) = if living_off_savings_active {
+        let (src_id, src_name, src_bal) = select_living_off_savings_source(&included_sts_accounts);
+        (src_id, src_name, "SHORT_TERM_SAVINGS".to_string(), src_bal)
+    } else {
+        let source_acc_row = sqlx::query(
+            r#"
+            SELECT a.id, a.name, a.type,
+                   COALESCE((SELECT value FROM balance b WHERE b.account_id = a.id AND (b.archived IS NULL OR b.archived = false) ORDER BY b.timestamp DESC LIMIT 1), 0.0)::real AS bal
+            FROM account a
+            WHERE (a.userid = $1 OR a.user_id = $1)
+              AND (a.archived IS NULL OR a.archived = false)
+              AND (
+                a.id IN (
+                    SELECT account_id FROM incoming
+                    WHERE (userid = $1 OR user_id = $1)
+                      AND (archived IS NULL OR archived = false)
+                      AND (payday = true OR type = 'SALARY')
+                      AND account_id IS NOT NULL
+                )
+                OR a.type IN ('CURRENT', 'DEBIT')
+              )
+            ORDER BY
+                CASE WHEN a.type = 'DEBIT' THEN 0 WHEN a.type = 'CURRENT' THEN 1 ELSE 2 END,
+                a.id ASC
+            LIMIT 1
+            "#,
+        )
+        .bind(resolved_uid)
+        .fetch_optional(pool)
+        .await?;
+
+        match source_acc_row {
+            Some(r) => (
+                Some(r.get::<i64, _>("id")),
+                r.get::<String, _>("name"),
+                r.get::<String, _>("type"),
+                r.get::<f32, _>("bal"),
+            ),
+            None => (None, "Main Current Account".to_string(), "DEBIT".to_string(), 0.0f32),
+        }
     };
 
     // 2. Outgoings Cover Transfers (Segregated at the top)
@@ -822,25 +1207,44 @@ pub async fn calculate_payday_window(
     .fetch_optional(pool)
     .await?;
 
-    if let Some(pr) = active_pot_row {
-        let pot_id: i64 = pr.get("id");
-        let sp_sections_json: Option<String> = pr.get("spending_plan_sections_json");
-        let sp_food: Option<f32> = pr.get("spending_plan_food");
-        let sp_fuel: Option<f32> = pr.get("spending_plan_fuel");
-        let sp_trans: Option<f32> = pr.get("spending_plan_transport");
-        let sp_fun: Option<f32> = pr.get("spending_plan_fun");
-        let food_acc_id: Option<i64> = pr.get("food_account_id");
-        let fuel_acc_id: Option<i64> = pr.get("fuel_account_id");
-        let trans_acc_id: Option<i64> = pr.get("transport_account_id");
-        let fun_acc_id: Option<i64> = pr.get("fun_account_id");
+    let selected_plan_override = if living_off_savings_active && income_ctx.settings.plan_key != "active_pot" {
+        income_ctx.selected_plan.as_ref()
+    } else {
+        None
+    };
 
-        let linked_pot_acc_ids: Vec<i64> = sqlx::query_scalar(
-            "SELECT account_id FROM pot_accounts WHERE pot_id = $1 ORDER BY account_id ASC"
-        )
-        .bind(pot_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
+    if active_pot_row.is_some() || selected_plan_override.is_some() {
+        let (pot_id, linked_pot_acc_ids, legacy_account_ids, pot_sections_json, pot_legacy_amounts) =
+            if let Some(ref pr) = active_pot_row {
+                let pid: i64 = pr.get("id");
+                let sp_sections_json: Option<String> = pr.get("spending_plan_sections_json");
+                let sp_food: Option<f32> = pr.get("spending_plan_food");
+                let sp_fuel: Option<f32> = pr.get("spending_plan_fuel");
+                let sp_trans: Option<f32> = pr.get("spending_plan_transport");
+                let sp_fun: Option<f32> = pr.get("spending_plan_fun");
+                let food_acc_id: Option<i64> = pr.get("food_account_id");
+                let fuel_acc_id: Option<i64> = pr.get("fuel_account_id");
+                let trans_acc_id: Option<i64> = pr.get("transport_account_id");
+                let fun_acc_id: Option<i64> = pr.get("fun_account_id");
+
+                let linked_ids: Vec<i64> = sqlx::query_scalar(
+                    "SELECT account_id FROM pot_accounts WHERE pot_id = $1 ORDER BY account_id ASC"
+                )
+                .bind(pid)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default();
+
+                (
+                    pid,
+                    linked_ids,
+                    (food_acc_id, fuel_acc_id, trans_acc_id, fun_acc_id),
+                    sp_sections_json,
+                    (sp_food, sp_fuel, sp_trans, sp_fun),
+                )
+            } else {
+                (0i64, Vec::new(), (None, None, None, None), None, (None, None, None, None))
+            };
 
         // Load account details (name, type, latest balance) for lookup
         let all_user_acc_rows = sqlx::query(
@@ -866,12 +1270,23 @@ pub async fn calculate_payday_window(
             acc_map.insert(aid, (aname, atype, abal));
         }
 
+        let (effective_pot_allowance, effective_sections_json, effective_legacy_amounts) =
+            if let Some(selected) = selected_plan_override {
+                (
+                    selected.total.to_pounds_f32(),
+                    Some(serialize_plan_sections_json(&selected.sections)),
+                    (None, None, None, None),
+                )
+            } else {
+                (max_pot_allowance, pot_sections_json, pot_legacy_amounts)
+            };
+
         let (built_pot_items, built_direct_pot_items) = build_monthly_pot_allocations(
             pot_id,
-            max_pot_allowance,
-            sp_sections_json.as_deref(),
-            (sp_food, sp_fuel, sp_trans, sp_fun),
-            (food_acc_id, fuel_acc_id, trans_acc_id, fun_acc_id),
+            effective_pot_allowance,
+            effective_sections_json.as_deref(),
+            effective_legacy_amounts,
+            legacy_account_ids,
             &linked_pot_acc_ids,
             source_acc_id,
             &source_acc_name,
@@ -1000,134 +1415,140 @@ pub async fn calculate_payday_window(
         }
     }
 
-    // 4. Savings Plan Priority Items
+    // 4. Savings Plan Priority Items (skipped when Living off Savings mode is active)
     let mut source_overdraft_item: Option<DirectOverdraftItemDto> = None;
 
-    let active_plan_row = sqlx::query(
-        r#"
-        SELECT id, savingspercentage
-        FROM savings_plan
-        WHERE (userid = $1 OR user_id = $1)
-          AND (archived IS NULL OR archived = false)
-        ORDER BY createdat DESC NULLS LAST, id DESC
-        LIMIT 1
-        "#,
-    )
-    .bind(resolved_uid)
-    .fetch_optional(pool)
-    .await?;
-
-    let savings_percentage: i32 = active_plan_row
-        .as_ref()
-        .map(|r| r.get("savingspercentage"))
-        .unwrap_or(0);
-
-    if let Some(plan_row) = active_plan_row {
-        let plan_id: i64 = plan_row.get("id");
-
-        let items_rows = sqlx::query(
+    let savings_percentage: i32 = if living_off_savings_active {
+        0
+    } else {
+        let active_plan_row = sqlx::query(
             r#"
-            SELECT
-                i.id, i.name, COALESCE(i.monthlyamount, 0.0)::real AS monthlyamount,
-                COALESCE(i.targetamount, 0.0)::real AS targetamount,
-                COALESCE(i.priority, 1) AS priority,
-                COALESCE(i.type, 'SAVINGS_TARGET') AS item_type,
-                a.id AS account_id,
-                a.name AS account_name,
-                a.type AS account_type,
-                COALESCE((SELECT value FROM balance b WHERE b.account_id = a.id AND (b.archived IS NULL OR b.archived = false) ORDER BY b.timestamp DESC LIMIT 1), 0.0)::real AS current_bal
-            FROM savings_plan_item i
-            LEFT JOIN account a ON a.id = i.account_id
-            WHERE i.savings_plan_id = $1
-              AND (i.archived IS NULL OR i.archived = false)
-            ORDER BY i.priority ASC NULLS LAST, i.id ASC
+            SELECT id, savingspercentage
+            FROM savings_plan
+            WHERE (userid = $1 OR user_id = $1)
+              AND (archived IS NULL OR archived = false)
+            ORDER BY createdat DESC NULLS LAST, id DESC
+            LIMIT 1
             "#,
         )
-        .bind(plan_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
+        .bind(resolved_uid)
+        .fetch_optional(pool)
+        .await?;
 
-        for r in items_rows {
-            let monthly_amt: f32 = r.get("monthlyamount");
-            let target_amt: f32 = r.get("targetamount");
-            let acc_id: Option<i64> = r.get("account_id");
-            let acc_name: Option<String> = r.get("account_name");
-            let acc_type: Option<String> = r.get("account_type");
-            let cur_bal: f32 = r.get("current_bal");
+        let pct = active_plan_row
+            .as_ref()
+            .map(|r| r.get("savingspercentage"))
+            .unwrap_or(0);
 
-            let amt_to_transfer = monthly_amt.max(0.0);
-            if amt_to_transfer < 0.005 {
-                continue;
-            }
+        if let Some(plan_row) = active_plan_row {
+            let plan_id: i64 = plan_row.get("id");
 
-            // Exclude self-transfers where source account is identical to destination account:
-            // if target account is the salary/incoming source account, incoming salary directly lands
-            // there and covers the balance/overdraft; no outbound bank transfer is needed.
-            // Instead, capture it as a direct commitment retained on the salary account.
-            let is_self_transfer = match (source_acc_id, acc_id) {
-                (Some(s), Some(d)) if s == d => true,
-                _ => acc_name.as_ref() == Some(&source_acc_name),
-            };
-            if is_self_transfer {
-                if source_overdraft_item.is_none() && amt_to_transfer >= 0.005 {
-                    let p = r.get::<i32, _>("priority");
-                    let item_name: String = r.get("name");
-                    source_overdraft_item = Some(DirectOverdraftItemDto {
-                        id: format!("direct_overdraft_{}", r.get::<i64, _>("id")),
-                        name: item_name,
-                        amount: amt_to_transfer,
-                        amount_formatted: format!("{:.2}", amt_to_transfer),
-                        current_balance: cur_bal,
-                        current_balance_formatted: format!("{:.2}", cur_bal),
-                        priority: p,
-                        source: "SAVINGS_PLAN".to_string(),
-                    });
+            let items_rows = sqlx::query(
+                r#"
+                SELECT
+                    i.id, i.name, COALESCE(i.monthlyamount, 0.0)::real AS monthlyamount,
+                    COALESCE(i.targetamount, 0.0)::real AS targetamount,
+                    COALESCE(i.priority, 1) AS priority,
+                    COALESCE(i.type, 'SAVINGS_TARGET') AS item_type,
+                    a.id AS account_id,
+                    a.name AS account_name,
+                    a.type AS account_type,
+                    COALESCE((SELECT value FROM balance b WHERE b.account_id = a.id AND (b.archived IS NULL OR b.archived = false) ORDER BY b.timestamp DESC LIMIT 1), 0.0)::real AS current_bal
+                FROM savings_plan_item i
+                LEFT JOIN account a ON a.id = i.account_id
+                WHERE i.savings_plan_id = $1
+                  AND (i.archived IS NULL OR i.archived = false)
+                ORDER BY i.priority ASC NULLS LAST, i.id ASC
+                "#,
+            )
+            .bind(plan_id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+
+            for r in items_rows {
+                let monthly_amt: f32 = r.get("monthlyamount");
+                let target_amt: f32 = r.get("targetamount");
+                let acc_id: Option<i64> = r.get("account_id");
+                let acc_name: Option<String> = r.get("account_name");
+                let acc_type: Option<String> = r.get("account_type");
+                let cur_bal: f32 = r.get("current_bal");
+
+                let amt_to_transfer = monthly_amt.max(0.0);
+                if amt_to_transfer < 0.005 {
+                    continue;
                 }
-                continue;
+
+                // Exclude self-transfers where source account is identical to destination account:
+                // if target account is the salary/incoming source account, incoming salary directly lands
+                // there and covers the balance/overdraft; no outbound bank transfer is needed.
+                // Instead, capture it as a direct commitment retained on the salary account.
+                let is_self_transfer = match (source_acc_id, acc_id) {
+                    (Some(s), Some(d)) if s == d => true,
+                    _ => acc_name.as_ref() == Some(&source_acc_name),
+                };
+                if is_self_transfer {
+                    if source_overdraft_item.is_none() && amt_to_transfer >= 0.005 {
+                        let p = r.get::<i32, _>("priority");
+                        let item_name: String = r.get("name");
+                        source_overdraft_item = Some(DirectOverdraftItemDto {
+                            id: format!("direct_overdraft_{}", r.get::<i64, _>("id")),
+                            name: item_name,
+                            amount: amt_to_transfer,
+                            amount_formatted: format!("{:.2}", amt_to_transfer),
+                            current_balance: cur_bal,
+                            current_balance_formatted: format!("{:.2}", cur_bal),
+                            priority: p,
+                            source: "SAVINGS_PLAN".to_string(),
+                        });
+                    }
+                    continue;
+                }
+
+                let prog_pct = if target_amt > 0.0 {
+                    Some(((cur_bal / target_amt) * 100.0).clamp(0.0, 100.0).round() as i32)
+                } else {
+                    None
+                };
+
+                let dest_name = acc_name.unwrap_or_else(|| "Unlinked Account".to_string());
+                let dest_type = acc_type.unwrap_or_else(|| "SAVINGS".to_string());
+                let item_type: String = r.get("item_type");
+
+                let category_desc = if item_type.to_uppercase().contains("DEBT") {
+                    "Debt Payoff Target"
+                } else {
+                    "Savings Target"
+                };
+
+                let p = r.get::<i32, _>("priority");
+                let desc = format!("Savings Plan Priority #{} ({})", p, category_desc);
+
+                savings_items.push(PaydayTransferItemDto {
+                    id: format!("savings_{}", r.get::<i64, _>("id")),
+                    priority: p,
+                    title: r.get("name"),
+                    category: "SAVINGS_PLAN".to_string(),
+                    source_account_id: source_acc_id,
+                    source_account_name: source_acc_name.clone(),
+                    destination_account_id: acc_id,
+                    destination_account_name: dest_name,
+                    destination_account_type: dest_type,
+                    amount: amt_to_transfer,
+                    amount_formatted: format!("{:.2}", amt_to_transfer),
+                    target_amount: if target_amt > 0.0 { Some(target_amt) } else { None },
+                    target_amount_formatted: if target_amt > 0.0 { Some(format!("{:.2}", target_amt)) } else { None },
+                    current_destination_balance: Some(cur_bal),
+                    current_destination_balance_formatted: Some(format!("{:.2}", cur_bal)),
+                    progress_pct: prog_pct,
+                    description: desc,
+                    breakdown: Vec::new(),
+                });
             }
-
-            let prog_pct = if target_amt > 0.0 {
-                Some(((cur_bal / target_amt) * 100.0).clamp(0.0, 100.0).round() as i32)
-            } else {
-                None
-            };
-
-            let dest_name = acc_name.unwrap_or_else(|| "Unlinked Account".to_string());
-            let dest_type = acc_type.unwrap_or_else(|| "SAVINGS".to_string());
-            let item_type: String = r.get("item_type");
-
-            let category_desc = if item_type.to_uppercase().contains("DEBT") {
-                "Debt Payoff Target"
-            } else {
-                "Savings Target"
-            };
-
-            let p = r.get::<i32, _>("priority");
-            let desc = format!("Savings Plan Priority #{} ({})", p, category_desc);
-
-            savings_items.push(PaydayTransferItemDto {
-                id: format!("savings_{}", r.get::<i64, _>("id")),
-                priority: p,
-                title: r.get("name"),
-                category: "SAVINGS_PLAN".to_string(),
-                source_account_id: source_acc_id,
-                source_account_name: source_acc_name.clone(),
-                destination_account_id: acc_id,
-                destination_account_name: dest_name,
-                destination_account_type: dest_type,
-                amount: amt_to_transfer,
-                amount_formatted: format!("{:.2}", amt_to_transfer),
-                target_amount: if target_amt > 0.0 { Some(target_amt) } else { None },
-                target_amount_formatted: if target_amt > 0.0 { Some(format!("{:.2}", target_amt)) } else { None },
-                current_destination_balance: Some(cur_bal),
-                current_destination_balance_formatted: Some(format!("{:.2}", cur_bal)),
-                progress_pct: prog_pct,
-                description: desc,
-                breakdown: Vec::new(),
-            });
         }
-    }
+
+        pct
+    };
 
     // Fall back to account negative balance if no savings plan overdraft item exists and account is overdrawn
     if source_overdraft_item.is_none() && source_acc_bal < -0.005 {
@@ -1170,45 +1591,29 @@ pub async fn calculate_payday_window(
     let total_commitments_formatted = format!("{:.2}", total_commitments);
     let source_remaining = ((source_acc_bal - total_commitments) * 100.0).round() / 100.0;
 
-    // Monthly income total (e.g. from salary and incoming records)
-    let monthly_income: f32 = sqlx::query_scalar(
-        r#"
-        SELECT COALESCE(SUM(netvalue), 0.0)::real
-        FROM incoming
-        WHERE (userid = $1 OR user_id = $1)
-          AND (archived IS NULL OR archived = false)
-        "#,
-    )
-    .bind(resolved_uid)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0.0);
-
-    // Available liquid funds across debit, shared_debit_bills, and savings accounts
-    let available_liquid_funds: f32 = sqlx::query_scalar(
-        r#"
-        SELECT COALESCE(SUM(latest_bal), 0.0)::real
-        FROM (
-            SELECT a.id,
-                   COALESCE((SELECT value FROM balance b WHERE b.account_id = a.id AND (b.archived IS NULL OR b.archived = false) ORDER BY b.timestamp DESC LIMIT 1), 0.0)::real AS latest_bal
-            FROM account a
-            WHERE (a.userid = $1 OR a.user_id = $1)
-              AND (a.archived IS NULL OR a.archived = false)
-              AND UPPER(a.type) IN ('DEBIT', 'CURRENT', 'DEBIT_SHARED_BILLS', 'SHARED_DEBIT_BILLS', 'SAVINGS', 'SHORT_TERM_SAVINGS', 'LONG_TERM_SAVINGS')
-        ) t
-        WHERE latest_bal > 0.0
-        "#,
-    )
-    .bind(resolved_uid)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0.0);
+    // Monthly salary income total (strictly £0.00 in Living off Savings mode — never fake salary or double-count savings)
+    let monthly_income: f32 = if living_off_savings_active {
+        0.0
+    } else {
+        sqlx::query_scalar(
+            r#"
+            SELECT COALESCE(SUM(netvalue), 0.0)::real
+            FROM incoming
+            WHERE (userid = $1 OR user_id = $1)
+              AND (archived IS NULL OR archived = false)
+            "#,
+        )
+        .bind(resolved_uid)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0.0)
+    };
 
     let monthly_savings_budget = (monthly_income * (savings_percentage as f32 / 100.0) * 100.0).round() / 100.0;
 
     // Build 4-Tier Liquidity Funding Plan (Waterfall):
-    // Tier 1: Income (Salary)
-    // Tier 2: Liquid Savings Accounts (highest balance first)
+    // Tier 1: Income (or Primary Short-Term Savings source in Living off Savings mode)
+    // Tier 2: Liquid Savings Accounts (strictly remaining non-earmarked SHORT_TERM_SAVINGS in Living off Savings mode)
     // Tier 3: Secondary Debit & Escrow Accounts (highest balance first)
     // Tier 4: Credit Accounts / Headroom (highest available headroom first)
     let funding_account_rows = sqlx::query(
@@ -1227,15 +1632,23 @@ pub async fn calculate_payday_window(
     .unwrap_or_default();
 
     let target_dest_id = source_acc_id.unwrap_or(0);
-    let mut liquidity_pool: Vec<LiquidityPoolItem> = Vec::new();
+    let excluded_sts_ids: std::collections::HashSet<i64> =
+        excluded_sts_accounts.iter().map(|a| a.id).collect();
+    let (mut liquidity_pool, mut total_savings) = if living_off_savings_active {
+        build_living_off_savings_sts_pool(&included_sts_accounts, source_acc_id)
+    } else {
+        (Vec::new(), 0.0f32)
+    };
 
-    let mut total_savings = 0.0f32;
     let mut total_debit = 0.0f32;
     let mut total_credit = 0.0f32;
 
     for r in funding_account_rows {
         let aid: i64 = r.get("id");
         if aid == target_dest_id {
+            continue;
+        }
+        if living_off_savings_active && excluded_sts_ids.contains(&aid) {
             continue;
         }
         let aname: String = r.get("name");
@@ -1247,15 +1660,17 @@ pub async fn calculate_payday_window(
 
         let atype_upper = atype.to_uppercase();
         if matches!(atype_upper.as_str(), "SAVINGS" | "SHORT_TERM_SAVINGS" | "LONG_TERM_SAVINGS") {
-            total_savings += bal;
-            liquidity_pool.push(LiquidityPoolItem {
-                id: aid,
-                name: aname,
-                account_type: "SAVINGS".to_string(),
-                tier: 1,
-                initial_bal: bal,
-                remaining_bal: bal,
-            });
+            if !living_off_savings_active {
+                total_savings += bal;
+                liquidity_pool.push(LiquidityPoolItem {
+                    id: aid,
+                    name: aname,
+                    account_type: "SAVINGS".to_string(),
+                    tier: 1,
+                    initial_bal: bal,
+                    remaining_bal: bal,
+                });
+            }
         } else if matches!(atype_upper.as_str(), "DEBIT" | "CURRENT" | "DEBIT_SHARED_BILLS" | "SHARED_DEBIT_BILLS") {
             total_debit += bal;
             liquidity_pool.push(LiquidityPoolItem {
@@ -1283,187 +1698,51 @@ pub async fn calculate_payday_window(
     total_debit = (total_debit * 100.0).round() / 100.0;
     total_credit = (total_credit * 100.0).round() / 100.0;
 
-    let total_funding_capacity = ((monthly_income + total_savings + total_debit + total_credit) * 100.0).round() / 100.0;
+    let available_liquid_funds: f32 = if living_off_savings_active {
+        ((source_acc_bal.max(0.0) + total_savings + total_debit) * 100.0).round() / 100.0
+    } else {
+        sqlx::query_scalar(
+            r#"
+            SELECT COALESCE(SUM(latest_bal), 0.0)::real
+            FROM (
+                SELECT a.id,
+                       COALESCE((SELECT value FROM balance b WHERE b.account_id = a.id AND (b.archived IS NULL OR b.archived = false) ORDER BY b.timestamp DESC LIMIT 1), 0.0)::real AS latest_bal
+                FROM account a
+                WHERE (a.userid = $1 OR a.user_id = $1)
+                  AND (a.archived IS NULL OR a.archived = false)
+                  AND UPPER(a.type) IN ('DEBIT', 'CURRENT', 'DEBIT_SHARED_BILLS', 'SHARED_DEBIT_BILLS', 'SAVINGS', 'SHORT_TERM_SAVINGS', 'LONG_TERM_SAVINGS')
+            ) t
+            WHERE latest_bal > 0.0
+            "#,
+        )
+        .bind(resolved_uid)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0.0)
+    };
+
     let total_commitments_rounded = (total_commitments * 100.0).round() / 100.0;
     let total_transfers_rounded = (total_transfers * 100.0).round() / 100.0;
     let monthly_income_rounded = (monthly_income * 100.0).round() / 100.0;
 
-    // Coverage calculation taking into account complete 4-tier waterfall:
-    // 1. If monthly_income covers all commitments (transfers + direct outgoings):
-    //    Income alone covers it -> coverage banner not needed.
-    // 2. If monthly_income + savings covers:
-    //    Show savings top-up needed.
-    // 3. If monthly_income + savings + secondary debit covers:
-    //    Show savings & debit cash sweep needed.
-    // 4. If monthly_income + savings + debit + credit covers:
-    //    Show shortfall covered by credit buffer!
-    // 5. If everything exhausted:
-    //    Show unavoidable deficit shortfall.
-    let income_alone_covers = total_commitments_rounded <= 0.005 || monthly_income_rounded >= (total_commitments_rounded - 0.005);
-
-    let (
-        show_coverage_indicator,
-        coverage_title,
-        coverage_badge_text,
-        coverage_badge_css,
-        coverage_description,
-        savings_needed,
-        is_fully_covered,
-        funding_cushion,
-        outgoings_funding_plan,
-    ) = if income_alone_covers {
-        (
-            false,
-            String::new(),
-            String::new(),
-            "pill-green".to_string(),
-            String::new(),
-            0.0f32,
-            true,
-            ((monthly_income_rounded - total_commitments_rounded).max(0.0) * 100.0).round() / 100.0,
-            Vec::new(),
-        )
-    } else {
-        let topup = ((total_commitments_rounded - monthly_income_rounded) * 100.0).round() / 100.0;
-        let capacity_savings = ((monthly_income_rounded + total_savings) * 100.0).round() / 100.0;
-        let capacity_debit = ((capacity_savings + total_debit) * 100.0).round() / 100.0;
-        let capacity_credit = ((capacity_debit + total_credit) * 100.0).round() / 100.0;
-
-        if capacity_savings >= (total_commitments_rounded - 0.005) {
-            let cushion = ((capacity_savings - total_commitments_rounded) * 100.0).round() / 100.0;
-            let title = if monthly_income_rounded > 0.005 {
-                if direct_commitments_total > 0.005 {
-                    "Income Partially Covers Outgoings & Transfers (Savings Top-Up Needed)".to_string()
-                } else {
-                    "Income Partially Covers Transfers (Savings Top-Up Needed)".to_string()
-                }
-            } else {
-                "Outgoings & Transfers Covered by Savings".to_string()
-            };
-            let badge = format!("£{:.2} from Savings", topup);
-            let desc = if monthly_income_rounded > 0.005 {
-                if direct_commitments_total > 0.005 {
-                    let direct_label = format_direct_commitments_short_label(
-                        direct_outgoings_total > 0.005,
-                        source_overdraft_item.is_some(),
-                        direct_pot_total > 0.005,
-                    );
-                    format!(
-                        "Incoming (£{:.2}) covers part of the £{:.2} commitments (£{:.2} transfers + £{:.2} {}) • £{:.2} needed from savings to top up (Available Savings: £{:.2})",
-                        monthly_income_rounded, total_commitments_rounded, total_transfers_rounded, direct_commitments_total, direct_label, topup, total_savings
-                    )
-                } else {
-                    format!(
-                        "Incoming (£{:.2}) covers part of the £{:.2} transfers • £{:.2} needed from savings to top up (Available Savings: £{:.2})",
-                        monthly_income_rounded, total_transfers_rounded, topup, total_savings
-                    )
-                }
-            } else {
-                format!(
-                    "No income detected • £{:.2} fully covered by available savings (Total Savings: £{:.2})",
-                    topup, total_savings
-                )
-            };
-            let plan = calculate_outgoings_funding_plan(
-                source_acc_id,
-                &source_acc_name,
-                &source_acc_type,
-                liquidity_pool,
-                Some(topup),
-            );
-            (
-                true,
-                title,
-                badge,
-                "pill-amber".to_string(),
-                desc,
-                topup,
-                true,
-                cushion,
-                plan,
-            )
-        } else if capacity_debit >= (total_commitments_rounded - 0.005) {
-            let cushion = ((capacity_debit - total_commitments_rounded) * 100.0).round() / 100.0;
-            let debit_needed = ((total_commitments_rounded - capacity_savings) * 100.0).round() / 100.0;
-            let title = "Savings Exhausted: Shortfall Filled by Debit Cash".to_string();
-            let badge = format!("£{:.2} from Savings & Cash", topup);
-            let desc = format!(
-                "Income (£{:.2}) and Savings (£{:.2}) exhausted • £{:.2} drawn from secondary debit/escrow accounts to cover commitments (Available Cash: £{:.2})",
-                monthly_income_rounded, total_savings, debit_needed, total_debit
-            );
-            let plan = calculate_outgoings_funding_plan(
-                source_acc_id,
-                &source_acc_name,
-                &source_acc_type,
-                liquidity_pool,
-                Some(topup),
-            );
-            (
-                true,
-                title,
-                badge,
-                "pill-cyan".to_string(),
-                desc,
-                topup,
-                true,
-                cushion,
-                plan,
-            )
-        } else if capacity_credit >= (total_commitments_rounded - 0.005) {
-            let cushion = ((capacity_credit - total_commitments_rounded) * 100.0).round() / 100.0;
-            let credit_needed = ((total_commitments_rounded - capacity_debit) * 100.0).round() / 100.0;
-            let title = "Income & Savings Exhausted: Shortfall Covered by Credit".to_string();
-            let badge = format!("£{:.2} on Credit Buffer", credit_needed);
-            let desc = format!(
-                "Income (£{:.2}), Savings (£{:.2}), and Debit cash (£{:.2}) are fully committed • £{:.2} shortfall absorbed by available credit headroom (£{:.2} available across cards)",
-                monthly_income_rounded, total_savings, total_debit, credit_needed, total_credit
-            );
-            let plan = calculate_outgoings_funding_plan(
-                source_acc_id,
-                &source_acc_name,
-                &source_acc_type,
-                liquidity_pool,
-                Some(topup),
-            );
-            (
-                true,
-                title,
-                badge,
-                "pill-purple".to_string(),
-                desc,
-                topup,
-                true,
-                cushion,
-                plan,
-            )
-        } else {
-            let deficit = ((total_commitments_rounded - capacity_credit) * 100.0).round() / 100.0;
-            let title = "Transfer & Outgoings Shortfall: Insufficient Income, Savings & Credit".to_string();
-            let badge = format!("-£{:.2} Deficit", deficit);
-            let desc = format!(
-                "All income (£{:.2}), savings (£{:.2}), cash (£{:.2}), and available credit (£{:.2}) are exhausted • £{:.2} unavoidable shortfall remaining to cover £{:.2} commitments",
-                monthly_income_rounded, total_savings, total_debit, total_credit, deficit, total_commitments_rounded
-            );
-            let plan = calculate_outgoings_funding_plan(
-                source_acc_id,
-                &source_acc_name,
-                &source_acc_type,
-                liquidity_pool,
-                Some(capacity_credit),
-            );
-            (
-                true,
-                title,
-                badge,
-                "pill-red".to_string(),
-                desc,
-                topup,
-                false,
-                deficit,
-                plan,
-            )
-        }
-    };
+    let cov = evaluate_payday_coverage_and_waterfall(
+        living_off_savings_active,
+        monthly_income_rounded,
+        source_acc_id,
+        &source_acc_name,
+        &source_acc_type,
+        source_acc_bal,
+        total_commitments_rounded,
+        total_transfers_rounded,
+        direct_commitments_total,
+        direct_outgoings_total,
+        source_overdraft_item.is_some(),
+        direct_pot_total,
+        total_savings,
+        total_debit,
+        total_credit,
+        liquidity_pool,
+    );
 
     let payday_display = payday_date.format("%A, %e %b %Y").to_string();
 
@@ -1502,31 +1781,88 @@ pub async fn calculate_payday_window(
         monthly_savings_budget_formatted: format!("{:.2}", monthly_savings_budget),
         available_liquid_funds: (available_liquid_funds * 100.0).round() / 100.0,
         available_liquid_funds_formatted: format!("{:.2}", available_liquid_funds),
-        total_funding_capacity,
-        total_funding_capacity_formatted: format!("{:.2}", total_funding_capacity),
-        funding_cushion,
-        funding_cushion_formatted: format!("{:.2}", funding_cushion),
-        is_fully_covered,
-        show_coverage_indicator,
-        coverage_title,
-        coverage_badge_text,
-        coverage_badge_css,
-        coverage_description,
-        savings_needed_to_topup: savings_needed,
-        savings_needed_to_topup_formatted: format!("{:.2}", savings_needed),
+        total_funding_capacity: cov.total_funding_capacity,
+        total_funding_capacity_formatted: format!("{:.2}", cov.total_funding_capacity),
+        funding_cushion: cov.funding_cushion,
+        funding_cushion_formatted: format!("{:.2}", cov.funding_cushion),
+        is_fully_covered: cov.is_fully_covered,
+        show_coverage_indicator: cov.show_coverage_indicator,
+        coverage_title: cov.coverage_title,
+        coverage_badge_text: cov.coverage_badge_text,
+        coverage_badge_css: cov.coverage_badge_css,
+        coverage_description: cov.coverage_description,
+        savings_needed_to_topup: cov.savings_needed_to_topup,
+        savings_needed_to_topup_formatted: format!("{:.2}", cov.savings_needed_to_topup),
         total_savings,
         total_savings_formatted: format!("{:.2}", total_savings),
         total_debit,
         total_debit_formatted: format!("{:.2}", total_debit),
         total_credit,
         total_credit_formatted: format!("{:.2}", total_credit),
-        outgoings_funding_plan,
+        outgoings_funding_plan: cov.outgoings_funding_plan,
         cycle_yearly_bills_coverage,
         outgoings_items,
         pot_items,
         savings_items,
         items,
+        living_off_savings_active,
     })
+}
+
+async fn compute_transfers_windows(
+    pool: &PgPool,
+    resolved_uid: &str,
+) -> Result<
+    (
+        bool,
+        i32,
+        PaydayWindowDto,
+        Option<PaydayWindowDto>,
+        PaydayWindowDto,
+    ),
+    (StatusCode, String),
+> {
+    let today = Local::now().date_naive();
+    let nominal_payday =
+        crate::savings_only::resolve_effective_nominal_payday(pool, resolved_uid, None)
+            .await
+            .max(1);
+
+    let (next_payday_date, upcoming_payday_date, last_payday_date, is_payday_today) =
+        resolve_transfer_window_dates(today, nominal_payday);
+
+    let next_window = calculate_payday_window(
+        pool,
+        resolved_uid,
+        next_payday_date,
+        "next",
+        nominal_payday,
+    )
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let upcoming_window = if let Some(up_date) = upcoming_payday_date {
+        Some(
+            calculate_payday_window(pool, resolved_uid, up_date, "upcoming", nominal_payday)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
+        )
+    } else {
+        None
+    };
+
+    let last_window =
+        calculate_payday_window(pool, resolved_uid, last_payday_date, "last", nominal_payday)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok((
+        is_payday_today,
+        nominal_payday,
+        next_window,
+        upcoming_window,
+        last_window,
+    ))
 }
 
 pub async fn get_transfers_page(
@@ -1537,66 +1873,8 @@ pub async fn get_transfers_page(
     let raw_uid = crate::pot::get_user_id_from_headers_or_default(&headers, query.user_id.as_deref());
     let resolved = resolve_user_id(&state.pool, &raw_uid).await;
 
-    let today = Local::now().date_naive();
-
-    // Nominal payday from incoming or user_access
-    let incoming_payday: i32 = sqlx::query_scalar(
-        r#"
-        SELECT COALESCE(
-            (SELECT incomingmonthday FROM incoming 
-             WHERE (userid = $1 OR user_id = $1) 
-               AND (archived IS NULL OR archived = false) 
-               AND (payday = true OR type = 'SALARY') 
-             ORDER BY id ASC LIMIT 1),
-            25
-        )
-        "#,
-    )
-    .bind(&resolved)
-    .fetch_one(&state.pool)
-    .await
-    .unwrap_or(25);
-
-    let nominal_payday = incoming_payday.max(1);
-
-    let (next_payday_date, upcoming_payday_date, last_payday_date, is_payday_today) =
-        resolve_transfer_window_dates(today, nominal_payday);
-
-    let next_window = calculate_payday_window(
-        &state.pool,
-        &resolved,
-        next_payday_date,
-        "next",
-        nominal_payday,
-    )
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let upcoming_window = if let Some(up_date) = upcoming_payday_date {
-        Some(
-            calculate_payday_window(
-                &state.pool,
-                &resolved,
-                up_date,
-                "upcoming",
-                nominal_payday,
-            )
-            .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
-        )
-    } else {
-        None
-    };
-
-    let last_window = calculate_payday_window(
-        &state.pool,
-        &resolved,
-        last_payday_date,
-        "last",
-        nominal_payday,
-    )
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let (is_payday_today, nominal_payday, next_window, upcoming_window, last_window) =
+        compute_transfers_windows(&state.pool, &resolved).await?;
 
     let requested_tab = query.tab.unwrap_or_else(|| "next".to_string());
     let selected_tab = match requested_tab.as_str() {
@@ -1628,65 +1906,8 @@ pub async fn get_transfers_api(
     let raw_uid = crate::pot::get_user_id_from_headers_or_default(&headers, query.user_id.as_deref());
     let resolved = resolve_user_id(&state.pool, &raw_uid).await;
 
-    let today = Local::now().date_naive();
-
-    let incoming_payday: i32 = sqlx::query_scalar(
-        r#"
-        SELECT COALESCE(
-            (SELECT incomingmonthday FROM incoming 
-             WHERE (userid = $1 OR user_id = $1) 
-               AND (archived IS NULL OR archived = false) 
-               AND (payday = true OR type = 'SALARY') 
-             ORDER BY id ASC LIMIT 1),
-            25
-        )
-        "#,
-    )
-    .bind(&resolved)
-    .fetch_one(&state.pool)
-    .await
-    .unwrap_or(25);
-
-    let nominal_payday = incoming_payday.max(1);
-
-    let (next_payday_date, upcoming_payday_date, last_payday_date, is_payday_today) =
-        resolve_transfer_window_dates(today, nominal_payday);
-
-    let next_window = calculate_payday_window(
-        &state.pool,
-        &resolved,
-        next_payday_date,
-        "next",
-        nominal_payday,
-    )
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let upcoming_window = if let Some(up_date) = upcoming_payday_date {
-        Some(
-            calculate_payday_window(
-                &state.pool,
-                &resolved,
-                up_date,
-                "upcoming",
-                nominal_payday,
-            )
-            .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
-        )
-    } else {
-        None
-    };
-
-    let last_window = calculate_payday_window(
-        &state.pool,
-        &resolved,
-        last_payday_date,
-        "last",
-        nominal_payday,
-    )
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let (is_payday_today, nominal_payday, next_window, upcoming_window, last_window) =
+        compute_transfers_windows(&state.pool, &resolved).await?;
 
     Ok(Json(json!({
         "status": "ok",
@@ -2602,6 +2823,7 @@ mod tests {
             pot_items: pot_items.clone(),
             savings_items: vec![],
             items: pot_items,
+            living_off_savings_active: false,
         };
 
         let tmpl = TransfersTemplate {
@@ -2628,6 +2850,23 @@ mod tests {
         assert!(html.contains("£18.86"));
         assert!(!html.contains("£278.86"));
         assert!(!html.contains("id=\"tab-btn-upcoming\""));
+        assert!(!html.contains("Living off Savings Drawdown"));
+
+        let mut los_window = window.clone();
+        los_window.living_off_savings_active = true;
+        los_window.source_account_name = "Main Short-Term Reserve".to_string();
+        let los_tmpl = TransfersTemplate {
+            username: "inbrewj".to_string(),
+            is_payday_today: false,
+            nominal_payday: 1,
+            next_window: los_window.clone(),
+            upcoming_window: None,
+            last_window: los_window,
+            selected_tab: "next".to_string(),
+        };
+        let los_html = los_tmpl.render().expect("LOS TransfersTemplate should render cleanly");
+        assert!(los_html.contains("Living off Savings Drawdown"));
+        assert!(los_html.contains("Main Short-Term Reserve"));
 
         // On payday itself, the 3rd "Next Payday" tab and panel render with offline-allowed controls
         let payday_tmpl = TransfersTemplate {
@@ -2739,5 +2978,222 @@ mod tests {
         assert_eq!(primary2, NaiveDate::from_ymd_opt(2026, 12, 31).unwrap());
         assert_eq!(upcoming2, None);
         assert_eq!(last2, nov_30);
+    }
+
+    #[test]
+    fn test_select_living_off_savings_source_picks_highest_non_earmarked() {
+        use crate::money::Pence;
+        use crate::savings_only::SavingsOnlyAccountDto;
+
+        let included = vec![
+            SavingsOnlyAccountDto {
+                id: 101,
+                name: "Holiday Buffer".to_string(),
+                nickname: None,
+                latest_balance: Pence::from_pounds_f64(2000.0),
+                latest_balance_timestamp: Some(1_700_000_000),
+                time_ago: "today".to_string(),
+                excluded_reason: None,
+            },
+            SavingsOnlyAccountDto {
+                id: 102,
+                name: "Main Short-Term Reserve".to_string(),
+                nickname: None,
+                latest_balance: Pence::from_pounds_f64(7500.0),
+                latest_balance_timestamp: Some(1_700_000_000),
+                time_ago: "today".to_string(),
+                excluded_reason: None,
+            },
+        ];
+
+        let (src_id, src_name, src_bal) = select_living_off_savings_source(&included);
+        assert_eq!(src_id, Some(102));
+        assert_eq!(src_name, "Main Short-Term Reserve");
+        assert_eq!(src_bal, 7500.0);
+    }
+
+    #[test]
+    fn test_select_living_off_savings_source_empty_falls_back() {
+        let (src_id, src_name, src_bal) = select_living_off_savings_source(&[]);
+        assert_eq!(src_id, None);
+        assert_eq!(src_name, "Short-Term Savings Pot");
+        assert_eq!(src_bal, 0.0);
+
+        use crate::money::Pence;
+        use crate::savings_only::SavingsOnlyAccountDto;
+        let negative_only = vec![SavingsOnlyAccountDto {
+            id: 201,
+            name: "Overdrawn STS".to_string(),
+            nickname: None,
+            latest_balance: Pence(-5000),
+            latest_balance_timestamp: Some(1_700_000_000),
+            time_ago: "today".to_string(),
+            excluded_reason: None,
+        }];
+        let (neg_id, neg_name, neg_bal) = select_living_off_savings_source(&negative_only);
+        assert_eq!(neg_id, None);
+        assert_eq!(neg_name, "Short-Term Savings Pot");
+        assert_eq!(neg_bal, 0.0);
+    }
+
+    #[test]
+    fn test_living_off_savings_waterfall_honest_shortfall_no_double_count() {
+        use crate::money::Pence;
+        use crate::savings_only::SavingsOnlyAccountDto;
+
+        let included = vec![
+            SavingsOnlyAccountDto {
+                id: 1,
+                name: "Primary STS".to_string(),
+                nickname: None,
+                latest_balance: Pence::from_pounds_f64(1000.0),
+                latest_balance_timestamp: Some(1_700_000_000),
+                time_ago: "today".to_string(),
+                excluded_reason: None,
+            },
+            SavingsOnlyAccountDto {
+                id: 2,
+                name: "Secondary STS".to_string(),
+                nickname: None,
+                latest_balance: Pence::from_pounds_f64(500.0),
+                latest_balance_timestamp: Some(1_700_000_000),
+                time_ago: "today".to_string(),
+                excluded_reason: None,
+            },
+        ];
+
+        let (src_id, src_name, src_bal) = select_living_off_savings_source(&included);
+        assert_eq!(src_id, Some(1));
+        assert_eq!(src_bal, 1000.0);
+
+        let (sts_pool, total_sts_savings) =
+            build_living_off_savings_sts_pool(&included, src_id);
+        assert_eq!(sts_pool.len(), 1);
+        assert_eq!(sts_pool[0].id, 2);
+        assert_eq!(total_sts_savings, 500.0);
+
+        let cov = evaluate_payday_coverage_and_waterfall(
+            true,
+            0.0,
+            src_id,
+            &src_name,
+            "SHORT_TERM_SAVINGS",
+            src_bal,
+            2000.0,
+            2000.0,
+            0.0,
+            0.0,
+            false,
+            0.0,
+            total_sts_savings,
+            0.0,
+            0.0,
+            sts_pool,
+        );
+
+        assert!(!cov.income_alone_covers);
+        assert!(cov.show_coverage_indicator);
+        assert!(!cov.is_fully_covered);
+        assert_eq!(cov.total_funding_capacity, 1500.0);
+        assert_eq!(cov.outgoings_funding_plan.len(), 1);
+        assert_eq!(cov.outgoings_funding_plan[0].from_savings_account_id, 2);
+        assert_eq!(cov.outgoings_funding_plan[0].amount, 500.0);
+        assert_eq!(cov.funding_cushion, 500.0);
+        assert_eq!(cov.coverage_badge_text, "-£500.00 Deficit");
+        assert_eq!(cov.coverage_badge_css, "pill-red");
+
+        // Primary STS covers all commitments directly -> no waterfall needed, income_alone_covers remains false
+        let cov_primary = evaluate_payday_coverage_and_waterfall(
+            true,
+            0.0,
+            Some(1),
+            "Primary STS",
+            "SHORT_TERM_SAVINGS",
+            2500.0,
+            2000.0,
+            2000.0,
+            0.0,
+            0.0,
+            false,
+            0.0,
+            500.0,
+            0.0,
+            0.0,
+            vec![],
+        );
+        assert!(!cov_primary.income_alone_covers);
+        assert!(cov_primary.show_coverage_indicator);
+        assert!(cov_primary.is_fully_covered);
+        assert!(cov_primary.outgoings_funding_plan.is_empty());
+        assert_eq!(cov_primary.savings_needed_to_topup, 0.0);
+        assert_eq!(cov_primary.coverage_badge_css, "pill-green");
+
+        // Primary STS + Secondary non-earmarked STS covers commitments -> draws only topup from Secondary STS
+        let sec_pool = vec![LiquidityPoolItem {
+            id: 2,
+            name: "Secondary STS".to_string(),
+            account_type: "SAVINGS".to_string(),
+            tier: 1,
+            initial_bal: 1200.0,
+            remaining_bal: 1200.0,
+        }];
+        let cov_secondary = evaluate_payday_coverage_and_waterfall(
+            true,
+            0.0,
+            Some(1),
+            "Primary STS",
+            "SHORT_TERM_SAVINGS",
+            1000.0,
+            2000.0,
+            2000.0,
+            0.0,
+            0.0,
+            false,
+            0.0,
+            1200.0,
+            0.0,
+            0.0,
+            sec_pool,
+        );
+        assert!(!cov_secondary.income_alone_covers);
+        assert!(cov_secondary.is_fully_covered);
+        assert_eq!(cov_secondary.outgoings_funding_plan.len(), 1);
+        assert_eq!(cov_secondary.outgoings_funding_plan[0].from_savings_account_id, 2);
+        assert_eq!(cov_secondary.outgoings_funding_plan[0].amount, 1000.0);
+        assert_eq!(cov_secondary.funding_cushion, 200.0);
+        assert_eq!(cov_secondary.coverage_badge_css, "pill-amber");
+    }
+
+    #[test]
+    fn test_selected_plan_sections_serialize_into_monthly_pot_transfers() {
+        use crate::money::Pence;
+
+        let mut acc_map = std::collections::HashMap::new();
+        acc_map.insert(10i64, ("Primary STS".to_string(), "SHORT_TERM_SAVINGS".to_string(), 5000.0f32));
+        acc_map.insert(8638i64, ("Monzo".to_string(), "DEBIT".to_string(), 100.0f32));
+
+        let sections = vec![
+            ("Food".to_string(), Pence::from_pence(21_667), None),
+        ];
+        let json = serialize_plan_sections_json(&sections);
+        let (pot_items, direct_pot_items) = build_monthly_pot_allocations(
+            1,
+            216.67,
+            Some(&json),
+            (None, None, None, None),
+            (Some(8638), None, None, None),
+            &[8638],
+            Some(10),
+            "Primary STS",
+            &acc_map,
+        );
+
+        assert!(direct_pot_items.is_empty());
+        assert_eq!(pot_items.len(), 1);
+        assert_eq!(pot_items[0].source_account_id, Some(10));
+        assert_eq!(pot_items[0].source_account_name, "Primary STS");
+        assert_eq!(pot_items[0].destination_account_id, Some(8638));
+        assert_eq!(pot_items[0].destination_account_name, "Monzo");
+        assert_eq!(pot_items[0].amount, 216.67);
     }
 }

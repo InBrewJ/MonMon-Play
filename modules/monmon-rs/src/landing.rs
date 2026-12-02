@@ -136,15 +136,10 @@ pub async fn get_access_status_api(
 
     let (today, is_time_travel) = crate::time_travel::get_effective_date(&headers);
     let as_of = if is_time_travel { Some(today) } else { None };
-    let incomings = crate::db::list_incomings_as_of(&state.pool, &user_id, as_of)
-        .await
-        .unwrap_or_default();
-    let nominal_payday = incomings
-        .iter()
-        .find(|i| i.payday.unwrap_or(false))
-        .map(|i| i.incoming_month_day)
-        .unwrap_or(25)
-        .max(1);
+    let nominal_payday =
+        crate::savings_only::resolve_effective_nominal_payday(&state.pool, &user_id, as_of)
+            .await
+            .max(1);
     let disco = compute_payday_disco_status(today, nominal_payday);
 
     Json(serde_json::json!({

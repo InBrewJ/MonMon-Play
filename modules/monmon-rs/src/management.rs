@@ -601,15 +601,8 @@ pub async fn get_outgoings_page(
     .unwrap_or(None)
     .flatten();
 
-    let nominal_payday: i32 = sqlx::query_scalar(
-        "SELECT incomingmonthday FROM incoming WHERE (userid = $1 OR user_id = $1) AND (archived IS NULL OR archived = false) AND payday = true ORDER BY id ASC LIMIT 1"
-    )
-    .bind(&user_id)
-    .fetch_optional(&state.pool)
-    .await
-    .unwrap_or(None)
-    .flatten()
-    .unwrap_or(25);
+    let nominal_payday: i32 =
+        crate::savings_only::resolve_effective_nominal_payday(&state.pool, &user_id, as_of).await;
 
     let target_balance: f32 = match yearly_bills_account_id {
         Some(acc_id) => sqlx::query_scalar(
@@ -788,15 +781,8 @@ pub async fn get_edit_outgoing_page(
     .unwrap_or(None)
     .flatten();
 
-    let nominal_payday: i32 = sqlx::query_scalar(
-        "SELECT incomingmonthday FROM incoming WHERE (userid = $1 OR user_id = $1) AND (archived IS NULL OR archived = false) AND payday = true ORDER BY id ASC LIMIT 1"
-    )
-    .bind(&user_id)
-    .fetch_optional(&state.pool)
-    .await
-    .unwrap_or(None)
-    .flatten()
-    .unwrap_or(25);
+    let nominal_payday: i32 =
+        crate::savings_only::resolve_effective_nominal_payday(&state.pool, &user_id, as_of).await;
 
     let target_balance: f32 = match yearly_bills_account_id {
         Some(acc_id) => sqlx::query_scalar(
@@ -1497,7 +1483,7 @@ pub async fn get_balances_page(
     let chart_balances_json = serde_json::to_string(&chart_points).unwrap_or_else(|_| "[]".to_string());
 
     // 3. Compute paydays across the last 2 years up to 2 months into the future
-    let paydays_json = compute_paydays_json(&state.pool, &user_id).await;
+    let paydays_json = compute_paydays_json_as_of(&state.pool, &user_id, as_of).await;
 
     // 4. Default account IDs (Monthly Pot accounts, or all accounts)
     let pot_accounts_rows = sqlx::query(
@@ -1646,26 +1632,15 @@ pub async fn unpause_outgoing_web(
     Ok(crate::mutation_redirect_or_json(&headers, "/myOutgoings"))
 }
 
-pub async fn compute_paydays_json(pool: &sqlx::PgPool, user_id: &str) -> String {
-    let payday_day: i32 = sqlx::query(
-        r#"
-        SELECT COALESCE(
-            (SELECT incomingmonthday FROM incoming 
-             WHERE (userid = $1 OR user_id = $1) 
-               AND (archived IS NULL OR archived = false) 
-               AND (payday = true OR type = 'SALARY') 
-             ORDER BY id ASC LIMIT 1),
-            25
-        ) AS payday
-        "#,
-    )
-    .bind(user_id)
-    .fetch_one(pool)
-    .await
-    .map(|r| r.get::<Option<i32>, _>("payday").unwrap_or(25))
-    .unwrap_or(25);
+pub async fn compute_paydays_json_as_of(
+    pool: &sqlx::PgPool,
+    user_id: &str,
+    as_of: Option<chrono::NaiveDate>,
+) -> String {
+    let payday_day: i32 =
+        crate::savings_only::resolve_effective_nominal_payday(pool, user_id, as_of).await;
 
-    let today = chrono::Local::now().date_naive();
+    let today = as_of.unwrap_or_else(|| chrono::Local::now().date_naive());
     let mut paydays = Vec::new();
     let current_year = today.year();
     let current_month = today.month() as i32;
@@ -1698,6 +1673,10 @@ pub async fn compute_paydays_json(pool: &sqlx::PgPool, user_id: &str) -> String 
         }
     }
     serde_json::to_string(&paydays).unwrap_or_else(|_| "[]".to_string())
+}
+
+pub async fn compute_paydays_json(pool: &sqlx::PgPool, user_id: &str) -> String {
+    compute_paydays_json_as_of(pool, user_id, None).await
 }
 
 #[cfg(test)]

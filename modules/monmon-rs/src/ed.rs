@@ -411,7 +411,44 @@ Structure:\n\
 Use clean Markdown formatting with simple bold headings and bullet points."
 }
 
-fn build_spog_context_prompt(m: &SpogMetrics) -> String {
+fn append_living_off_savings_context(
+    sb: &mut String,
+    los_ctx: Option<&crate::savings_only::EffectiveIncomeContext>,
+) {
+    if let Some(ctx) = los_ctx {
+        if ctx.is_living_off_savings {
+            let runway_label = crate::savings_only::format_runway_months_days(&ctx.runway);
+            let end_date_label = crate::savings_only::format_runway_end_date(&ctx.runway);
+            sb.push_str("Living off Savings Mode:\n");
+            sb.push_str("- Status: ACTIVE (salaried incomings are paused; living off non-earmarked short-term savings)\n");
+            sb.push_str(&format!(
+                "- Short-Term Savings Pot: £{}\n",
+                ctx.short_term_savings_pot.format_pounds()
+            ));
+            sb.push_str(&format!(
+                "- Monthly Burn: £{}/month\n",
+                ctx.incoming_total.format_pounds()
+            ));
+            sb.push_str(&format!(
+                "- Remaining Runway: {} ({})\n",
+                runway_label, end_date_label
+            ));
+            if let Some(plan) = &ctx.selected_plan {
+                sb.push_str(&format!(
+                    "- Selected Spending Plan: {} (£{}/month)\n",
+                    plan.name,
+                    plan.total.format_pounds()
+                ));
+            }
+            sb.push('\n');
+        }
+    }
+}
+
+fn build_spog_context_prompt_with_living_off_savings(
+    m: &SpogMetrics,
+    los_ctx: Option<&crate::savings_only::EffectiveIncomeContext>,
+) -> String {
     let mut sb = String::new();
     sb.push_str("Here is the user's current financial snapshot from their MonMon SPOG dashboard:\n\n");
     sb.push_str(&format!(
@@ -531,6 +568,8 @@ fn build_spog_context_prompt(m: &SpogMetrics) -> String {
         ));
     }
 
+    append_living_off_savings_context(&mut sb, los_ctx);
+
     sb.push_str("Please analyze these finances as Ed in the Hemingway style. Give me an honest, unvarnished assessment of how I'm doing and clear, disciplined actions to endure and finish the month cleanly.");
     sb
 }
@@ -545,12 +584,15 @@ pub async fn ed_says_spog_api(
     let metrics = crate::spog::calculate_spog(&state.pool, &resolved)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let income_ctx = crate::savings_only::resolve_effective_income_context(&state.pool, &resolved, None)
+        .await
+        .ok();
 
     let configured = is_mistral_configured();
     let force = q.force.unwrap_or(false);
 
     let system_prompt = build_spog_system_prompt();
-    let user_prompt = build_spog_context_prompt(&metrics);
+    let user_prompt = build_spog_context_prompt_with_living_off_savings(&metrics, income_ctx.as_ref());
     let current_fp = compute_prompt_fingerprint(system_prompt, &user_prompt);
 
     // 1. Check cache if not forcing refresh: valid if within TTL AND underlying data unchanged
@@ -623,13 +665,14 @@ If they already have items paused, acknowledge them as good discipline.\n\
 Use clean Markdown formatting with simple bold headings and bullet points."
 }
 
-fn build_outgoings_context_prompt(
+fn build_outgoings_context_prompt_with_living_off_savings(
     incoming_total: f32,
     outgoing_total: f32,
     surplus: f32,
     outgoings: &[Outgoing],
     accounts: &[Account],
     latest_balances: &HashMap<i64, f32>,
+    los_ctx: Option<&crate::savings_only::EffectiveIncomeContext>,
 ) -> String {
     let mut sb = String::new();
     sb.push_str("Wider Financial Position:\n");
@@ -706,6 +749,8 @@ fn build_outgoings_context_prompt(
         sb.push('\n');
     }
 
+    append_living_off_savings_context(&mut sb, los_ctx);
+
     sb.push_str("Please review these commitments in the Hemingway style. Recommend exact outgoings to pause and show the cash recovered.");
     sb
 }
@@ -726,6 +771,9 @@ pub async fn ed_says_outgoings_api(
     let incomings = crate::db::list_incomings(&state.pool, &resolved)
         .await
         .unwrap_or_default();
+    let income_ctx = crate::savings_only::resolve_effective_income_context(&state.pool, &resolved, None)
+        .await
+        .ok();
 
     let balances = crate::db::list_balances(&state.pool, &resolved)
         .await
@@ -740,7 +788,15 @@ pub async fn ed_says_outgoings_api(
     let configured = is_mistral_configured();
     let force = q.force.unwrap_or(false);
 
-    let incoming_total: f32 = incomings.iter().map(|i| i.net_value).sum();
+    let incoming_total: f32 = if let Some(ref ctx) = income_ctx {
+        if ctx.is_living_off_savings {
+            ctx.incoming_total.to_pounds_f32()
+        } else {
+            incomings.iter().map(|i| i.net_value).sum()
+        }
+    } else {
+        incomings.iter().map(|i| i.net_value).sum()
+    };
     let outgoing_total: f32 = outgoings
         .iter()
         .filter(|o| !o.archived.unwrap_or(false) && !o.paused.unwrap_or(false))
@@ -749,13 +805,14 @@ pub async fn ed_says_outgoings_api(
     let surplus = (incoming_total - outgoing_total).max(0.0);
 
     let system_prompt = build_outgoings_system_prompt();
-    let user_prompt = build_outgoings_context_prompt(
+    let user_prompt = build_outgoings_context_prompt_with_living_off_savings(
         incoming_total,
         outgoing_total,
         surplus,
         &outgoings,
         &accounts,
         &latest_balances,
+        income_ctx.as_ref(),
     );
     let current_fp = compute_prompt_fingerprint(system_prompt, &user_prompt);
 
@@ -1039,7 +1096,7 @@ mod tests {
             living_off_savings_active: false,
         };
 
-        let prompt = build_spog_context_prompt(&metrics);
+        let prompt = build_spog_context_prompt_with_living_off_savings(&metrics, None);
         assert!(prompt.contains("Days until next payday: 14 days"));
         assert!(prompt.contains("Monthly Income / Takehome: £3200.00"));
         assert!(prompt.contains("Total Outgoings (bills/rent/subscriptions): £1450.00"));
@@ -1106,13 +1163,14 @@ mod tests {
         let mut balances = HashMap::new();
         balances.insert(10, 850.25);
 
-        let prompt = build_outgoings_context_prompt(
+        let prompt = build_outgoings_context_prompt_with_living_off_savings(
             3000.0,
             35.0,
             2965.0,
             &[active, paused],
             &accounts,
             &balances,
+            None,
         );
 
         assert!(prompt.contains("Active Outgoings (Candidates to Consider Pausing):"));
@@ -1308,6 +1366,137 @@ mod tests {
             extract_signed_in_user_or_default(&h5, None),
             "demo"
         );
+    }
+
+    #[test]
+    fn test_ed_prompt_includes_living_off_savings_context_when_active() {
+        use crate::savings_only::{
+            compute_runway_projection, EffectiveIncomeContext, LivingOffSavingsSettings,
+            SpendingPlanOptionDto,
+        };
+        use chrono::NaiveDate;
+
+        let today = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let pot = Pence::from_pounds_f64(7500.0);
+        let monthly_burn = Pence::from_pounds_f64(1500.0);
+        let runway = compute_runway_projection(pot, monthly_burn, today);
+
+        let metrics = SpogMetrics {
+            incoming_total: monthly_burn,
+            outgoing_total: Pence::from_pounds_f64(900.0),
+            yearly_bills_reserve: Pence::from_pounds_f64(100.0),
+            yearly_bills_reserve_account: None,
+            yearly_bills_reserve_tooltip: None,
+            yearly_bills_count: 1,
+            cycle_yearly_bills_coverage: Default::default(),
+            surplus: Pence::from_pounds_f64(500.0),
+            baseline: Pence::from_pounds_f64(250.0),
+            bills_only_baseline: Pence::from_pounds_f64(200.0),
+            savings_plan_total: Pence::ZERO,
+            savings_plan_items: vec![],
+            next_pay_day: 1,
+            next_pay_date: "2027-01-01".to_string(),
+            days_between_paydays: 30,
+            max_per_day: Pence::from_pounds_f64(16.67),
+            max_per_week: Pence::from_pounds_f64(116.69),
+            max_per_month: Pence::from_pounds_f64(500.0),
+            completed_outgoings: Pence::from_pounds_f64(400.0),
+            pending_outgoings: Pence::from_pounds_f64(500.0),
+            bills_cost: Pence::from_pounds_f64(300.0),
+            rent_cost: Pence::from_pounds_f64(600.0),
+            monthly_pot_left_per_day: Pence::from_pounds_f64(16.67),
+            baseline_diff_total: Pence::ZERO,
+            is_behind_baseline: false,
+            absolute_baseline_diff_total: Pence::ZERO,
+            total_available_debit: Pence::from_pounds_f64(500.0),
+            total_available_credit: Pence::from_pounds_f64(2000.0),
+            credit_balance: Pence::ZERO,
+            credit_limit: Pence::from_pounds_f64(2000.0),
+            credit_usage: Pence::ZERO,
+            liquid_savings_pot: pot,
+            total_savings_pot: pot,
+            account_groups: vec![],
+            spending_plan: None,
+            spent_this_month: Pence::ZERO,
+            days_until_next_payday: 30,
+            days_since_last_payday: 0,
+            is_payday_today: false,
+            payday_transfers_count: 1,
+            payday_transfers_total: Pence::from_pounds_f64(100.0),
+            living_off_savings_active: true,
+        };
+
+        let active_ctx = EffectiveIncomeContext {
+            is_living_off_savings: true,
+            savings_plan_paused: true,
+            nominal_payday: 1,
+            incoming_total: monthly_burn,
+            recurring_outgoings: Pence::from_pounds_f64(900.0),
+            yearly_bills_reserve: Pence::from_pounds_f64(100.0),
+            spending_plan_total: Pence::from_pounds_f64(500.0),
+            selected_plan: Some(SpendingPlanOptionDto {
+                key: "active_pot".to_string(),
+                name: "Essentials".to_string(),
+                total: Pence::from_pounds_f64(500.0),
+                sections: vec![],
+                source: "active_pot".to_string(),
+            }),
+            short_term_savings_pot: pot,
+            runway: runway.clone(),
+            settings: LivingOffSavingsSettings {
+                enabled: true,
+                payday: 1,
+                plan_key: "active_pot".to_string(),
+            },
+        };
+
+        let spog_active = build_spog_context_prompt_with_living_off_savings(&metrics, Some(&active_ctx));
+        assert!(spog_active.contains("Living off Savings Mode:"));
+        assert!(spog_active.contains("£7500.00"));
+        assert!(spog_active.contains("£1500.00"));
+        assert!(spog_active.contains("5 months, 0 days"));
+
+        let outgoings_active = build_outgoings_context_prompt_with_living_off_savings(
+            1500.0,
+            900.0,
+            600.0,
+            &[],
+            &[],
+            &HashMap::new(),
+            Some(&active_ctx),
+        );
+        assert!(outgoings_active.contains("Living off Savings Mode:"));
+        assert!(outgoings_active.contains("£7500.00"));
+        assert!(outgoings_active.contains("£1500.00"));
+        assert!(outgoings_active.contains("5 months, 0 days"));
+
+        let inactive_ctx = EffectiveIncomeContext {
+            is_living_off_savings: false,
+            savings_plan_paused: false,
+            nominal_payday: 25,
+            incoming_total: Pence::from_pounds_f64(3200.0),
+            recurring_outgoings: Pence::ZERO,
+            yearly_bills_reserve: Pence::ZERO,
+            spending_plan_total: Pence::ZERO,
+            selected_plan: None,
+            short_term_savings_pot: Pence::ZERO,
+            runway: compute_runway_projection(Pence::ZERO, Pence::ZERO, today),
+            settings: LivingOffSavingsSettings::default(),
+        };
+
+        let spog_inactive = build_spog_context_prompt_with_living_off_savings(&metrics, Some(&inactive_ctx));
+        assert!(!spog_inactive.contains("Living off Savings Mode:"));
+
+        let outgoings_inactive = build_outgoings_context_prompt_with_living_off_savings(
+            3200.0,
+            900.0,
+            2300.0,
+            &[],
+            &[],
+            &HashMap::new(),
+            Some(&inactive_ctx),
+        );
+        assert!(!outgoings_inactive.contains("Living off Savings Mode:"));
     }
 }
 
