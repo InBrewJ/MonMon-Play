@@ -409,6 +409,98 @@ describe('savings-only-banner.js persistent runway banner', () => {
     assert.equal(env.summaryEl.textContent, '£12,500.00 pot · £0.00/mo');
   });
 
+  it('renders and caches banner under monmon_session when HttpOnly user_id cookie is hidden and API returns canonical UUID, while isolating user switches', async () => {
+    const alicePayload = {
+      enabled: true,
+      userId: 'uuid-alice',
+      fullMonths: 6,
+      remDays: 12,
+      potPence: 1250000,
+      monthlyBurnPence: 195000,
+      status: 'ok',
+    };
+
+    const envAlice = createBannerEnv({
+      cookie: 'monmon_session=alice; authenticated=true',
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        async json() {
+          return alicePayload;
+        },
+      }),
+    });
+
+    await envAlice.flushMicrotasks();
+
+    assert.notEqual(envAlice.bannerEl.style.display, 'none');
+    assert.equal(envAlice.runwayEl.textContent, '6 months, 12 days remaining');
+    assert.equal(envAlice.summaryEl.textContent, '£12,500.00 pot · £1,950.00/mo');
+    assert.equal(envAlice.document.body.classList.contains('living-off-savings-mode'), true);
+
+    const cachedRaw = envAlice.sessionStorage.getItem('monmon_los_status_alice');
+    assert.ok(cachedRaw, 'Expected status cached under monmon_los_status_alice');
+    const cachedObj = JSON.parse(cachedRaw);
+    assert.equal(cachedObj._sessionKey, 'alice');
+    assert.equal(cachedObj.userId, 'uuid-alice');
+
+    // Offline reload as alice uses the cached entry even though userId is uuid-alice
+    const envAliceOffline = createBannerEnv({
+      cookie: 'monmon_session=alice; authenticated=true',
+      sessionStorageInitial: { monmon_los_status_alice: cachedRaw },
+      fetchImpl: async () => {
+        throw new Error('Offline');
+      },
+    });
+    await envAliceOffline.flushMicrotasks();
+    assert.notEqual(envAliceOffline.bannerEl.style.display, 'none');
+    assert.equal(envAliceOffline.runwayEl.textContent, '6 months, 12 days remaining');
+    assert.equal(envAliceOffline.document.body.classList.contains('living-off-savings-mode'), true);
+
+    // Switching to bob (no user_id cookie) must NOT apply alice's cached entry
+    const envBob = createBannerEnv({
+      cookie: 'monmon_session=bob; authenticated=true',
+      sessionStorageInitial: { monmon_los_status_alice: cachedRaw },
+      fetchImpl: async () => {
+        throw new Error('Offline');
+      },
+    });
+    await envBob.flushMicrotasks();
+    assert.equal(envBob.bannerEl.style.display, 'none');
+    assert.equal(envBob.document.body.classList.contains('living-off-savings-mode'), false);
+  });
+
+  it('clears stale eagerly applied banner when fetch returns mismatched explicit user_id', async () => {
+    const cachedU1 = {
+      enabled: true,
+      userId: 'u1',
+      fullMonths: 6,
+      remDays: 12,
+      potPence: 1250000,
+      monthlyBurnPence: 195000,
+      status: 'ok',
+    };
+
+    const env = createBannerEnv({
+      cookie: 'user_id=u1',
+      sessionStorageInitial: {
+        monmon_los_status_u1: JSON.stringify(cachedU1),
+      },
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        async json() {
+          return { ...cachedU1, userId: 'u2' };
+        },
+      }),
+    });
+
+    await env.flushMicrotasks();
+
+    assert.equal(env.bannerEl.style.display, 'none');
+    assert.equal(env.document.body.classList.contains('living-off-savings-mode'), false);
+  });
+
   it('mirrors savings-only-banner.js identically between public and modules/monmon-rs/public', () => {
     const publicSrc = fs.readFileSync(PUBLIC_BANNER_PATH, 'utf8');
     const monmonSrc = fs.readFileSync(MONMON_BANNER_PATH, 'utf8');

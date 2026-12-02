@@ -37,9 +37,11 @@
         return '';
     }
 
-    function getCurrentUserId() {
-        var uid = getCookieValue('user_id');
-        if (uid) return uid;
+    function getExplicitUserId() {
+        return getCookieValue('user_id');
+    }
+
+    function getSessionUsername() {
         var sessionVal = getCookieValue('monmon_session');
         if (sessionVal && sessionVal !== 'authenticated') {
             return sessionVal;
@@ -144,16 +146,21 @@
         } catch (_e) {}
     }
 
-    function readCachedState(uid) {
-        if (!uid) return null;
+    function readCachedState(cacheKey) {
+        if (!cacheKey) return null;
         var storage = getSessionStorage();
         if (!storage) return null;
         try {
-            var raw = storage.getItem(CACHE_PREFIX + uid);
+            var raw = storage.getItem(CACHE_PREFIX + cacheKey);
             if (!raw) return null;
             var parsed = JSON.parse(raw);
             if (!parsed || typeof parsed !== 'object') return null;
-            if (parsed.userId && String(parsed.userId) !== uid) {
+            var explicitUid = getExplicitUserId();
+            var sessionUsername = getSessionUsername();
+            if (explicitUid && parsed.userId && String(parsed.userId) !== explicitUid) {
+                return null;
+            }
+            if (!explicitUid && sessionUsername && parsed._sessionKey && String(parsed._sessionKey) !== sessionUsername) {
                 return null;
             }
             return parsed;
@@ -162,12 +169,26 @@
         }
     }
 
-    function writeCachedState(uid, state) {
-        if (!uid || !state) return;
+    function buildCachePayload(state, explicitUid, sessionUsername) {
+        if (!state || typeof state !== 'object') return state;
+        if (!explicitUid && sessionUsername) {
+            var copy = {};
+            var keys = Object.keys(state);
+            for (var i = 0; i < keys.length; i++) {
+                copy[keys[i]] = state[keys[i]];
+            }
+            copy._sessionKey = sessionUsername;
+            return copy;
+        }
+        return state;
+    }
+
+    function writeCachedState(cacheKey, state) {
+        if (!cacheKey || !state) return;
         var storage = getSessionStorage();
         if (!storage) return;
         try {
-            storage.setItem(CACHE_PREFIX + uid, JSON.stringify(state));
+            storage.setItem(CACHE_PREFIX + cacheKey, JSON.stringify(state));
         } catch (_e) {}
     }
 
@@ -223,21 +244,27 @@
             return false;
         }
 
-        var cookieUid = getCurrentUserId();
+        var explicitUid = getExplicitUserId();
+        var sessionUsername = getSessionUsername();
+        var cacheKey = explicitUid || sessionUsername;
         if (!state || !state.enabled || state.authenticated === false) {
             hideBannerAndClearBodyClass();
             if (!opts.preserveCache) {
                 if (state && state.userId) {
                     removeCacheForUser(String(state.userId));
                 }
-                if (cookieUid) {
-                    removeCacheForUser(cookieUid);
+                if (cacheKey) {
+                    removeCacheForUser(cacheKey);
                 }
             }
             return false;
         }
 
-        if (cookieUid && state.userId && String(state.userId) !== cookieUid) {
+        if (explicitUid && state.userId && String(state.userId) !== explicitUid) {
+            hideBannerAndClearBodyClass();
+            return false;
+        }
+        if (!explicitUid && sessionUsername && state._sessionKey && String(state._sessionKey) !== sessionUsername) {
             hideBannerAndClearBodyClass();
             return false;
         }
@@ -275,8 +302,10 @@
             return Promise.resolve(false);
         }
 
-        var cookieUid = getCurrentUserId();
-        var cached = readCachedState(cookieUid);
+        var explicitUid = getExplicitUserId();
+        var sessionUsername = getSessionUsername();
+        var cacheKey = explicitUid || sessionUsername;
+        var cached = readCachedState(cacheKey);
         var hasCachedActive = Boolean(cached && cached.enabled);
         if (hasCachedActive) {
             applyBannerState(cached);
@@ -309,15 +338,16 @@
                     return false;
                 }
                 if (!data || data.authenticated === false || !data.enabled) {
-                    applyBannerState(data || { enabled: false, userId: cookieUid });
+                    applyBannerState(data || { enabled: false, userId: cacheKey });
                     return false;
                 }
-                if (cookieUid && data.userId && String(data.userId) !== cookieUid) {
+                if (explicitUid && data.userId && String(data.userId) !== explicitUid) {
+                    hideBannerAndClearBodyClass();
                     return false;
                 }
-                var cacheUid = cookieUid || (data.userId ? String(data.userId) : '');
-                if (cacheUid) {
-                    writeCachedState(cacheUid, data);
+                var writeKey = cacheKey || (data.userId ? String(data.userId) : '');
+                if (writeKey) {
+                    writeCachedState(writeKey, buildCachePayload(data, explicitUid, sessionUsername));
                 }
                 return applyBannerState(data);
             })
