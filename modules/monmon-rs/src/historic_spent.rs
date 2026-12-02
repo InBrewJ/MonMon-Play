@@ -1500,6 +1500,29 @@ pub async fn get_accounts_spent_sum_map(
     map
 }
 
+fn select_cycle_incomings<'a>(
+    is_current: bool,
+    is_living_off_savings: bool,
+    incomings: &'a [IncomingRecord],
+    curr_cycle_start: NaiveDate,
+    start_sec: i64,
+) -> Vec<&'a IncomingRecord> {
+    if is_current {
+        if is_living_off_savings {
+            // Living off Savings pauses salaried incomings without archiving DB rows,
+            // so the current cycle must not inject paused salary inflows into opening balances.
+            Vec::new()
+        } else {
+            incomings.iter().filter(|i| !i.archived).collect()
+        }
+    } else {
+        incomings
+            .iter()
+            .filter(|i| is_incoming_active_for_past_cycle(i, incomings, curr_cycle_start, start_sec))
+            .collect()
+    }
+}
+
 fn resolve_cycle_income_and_allowance(
     is_current: bool,
     base_monthly_income: f32,
@@ -1798,14 +1821,13 @@ pub async fn calculate_historic_cycles(
         };
 
         // Filter incomings active during this cycle
-        let cycle_incomings: Vec<&IncomingRecord> = if is_current {
-            incomings.iter().filter(|i| !i.archived).collect()
-        } else {
-            incomings
-                .iter()
-                .filter(|i| is_incoming_active_for_past_cycle(i, &incomings, curr_cycle_start, start_sec))
-                .collect()
-        };
+        let cycle_incomings: Vec<&IncomingRecord> = select_cycle_incomings(
+            is_current,
+            income_ctx.is_living_off_savings,
+            &incomings,
+            curr_cycle_start,
+            start_sec,
+        );
 
         let mut monthly_income = 0.0f32;
         for inc in &cycle_incomings {
@@ -1814,7 +1836,10 @@ pub async fn calculate_historic_cycles(
                 monthly_income += eff;
             }
         }
-        if monthly_income <= 0.0 && !incomings.is_empty() {
+        if !(is_current && income_ctx.is_living_off_savings)
+            && monthly_income <= 0.0
+            && !incomings.is_empty()
+        {
             for inc in incomings.iter().filter(|i| !i.archived) {
                 let eff = inc.get_effective_net_value_for_cycle(start_sec, end_sec);
                 if eff > 0.0 {
@@ -3496,5 +3521,102 @@ mod tests {
         assert_eq!(past_inc, 3200.0);
         assert_eq!(past_inc_pence, Pence::from_pounds_f64(3200.0));
         assert_eq!(past_allow, 1200.0);
+    }
+
+    #[test]
+    fn test_living_off_savings_does_not_inject_paused_salary_into_current_cycle_spend() {
+        let ts = |y, m, d, h| -> i64 {
+            NaiveDate::from_ymd_opt(y, m, d)
+                .unwrap()
+                .and_hms_opt(h, 0, 0)
+                .unwrap()
+                .and_local_timezone(chrono::Utc)
+                .unwrap()
+                .timestamp()
+        };
+
+        let cycle_start = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let start_sec = ts(2026, 12, 1, 0);
+        let end_sec = ts(2027, 1, 1, 0);
+        let effective_end_sec = ts(2026, 12, 6, 12);
+
+        // Existing unarchived salary row (non-destructively paused when Living off Savings is active)
+        let paused_salary = IncomingRecord {
+            id: 1,
+            name: "Monthly Salary".to_string(),
+            net_value: 3000.0,
+            gross_value: Some(4200.0),
+            incoming_month_day: 25,
+            payday: true,
+            account_id: Some(1),
+            created_at: Some(ts(2026, 1, 1, 0) * 1000),
+            archived_at: None,
+            archived: false,
+            history_json: None,
+        };
+        let incomings = vec![paused_salary];
+
+        // Account has £1000.00 before cycle start, no snapshot within [start_sec, start_sec + 86400],
+        // and £950.00 on day 5 after £50.00 spend.
+        let balances = vec![
+            (ts(2026, 11, 30, 18), 1000.0),
+            (ts(2026, 12, 5, 14), 950.0),
+        ];
+
+        // 1. Living off Savings active on current cycle: cycle_incomings must be empty, inflow = 0.0,
+        //    starting balance = £1000.00, net spent = £50.00 (no phantom £3000.00 salary added).
+        let los_current = select_cycle_incomings(true, true, &incomings, cycle_start, start_sec);
+        assert!(los_current.is_empty());
+        let los_inflow =
+            get_account_payday_inflow(1, &los_current, cycle_start, start_sec, end_sec);
+        assert_eq!(los_inflow, 0.0);
+        let (signed_start, signed_end, net_spent, _) = compute_account_cycle_net(
+            "DEBIT",
+            &balances,
+            start_sec,
+            end_sec,
+            true,
+            effective_end_sec,
+            los_inflow,
+        );
+        assert_eq!(signed_start, Pence::from_pounds_f64(1000.0));
+        assert_eq!(signed_end, Pence::from_pounds_f64(950.0));
+        assert_eq!(net_spent, Pence::from_pounds_f64(50.0));
+
+        // 2. Normal salaried mode on current cycle still injects payday inflow as before.
+        let salaried_current =
+            select_cycle_incomings(true, false, &incomings, cycle_start, start_sec);
+        assert_eq!(salaried_current.len(), 1);
+        let salaried_inflow =
+            get_account_payday_inflow(1, &salaried_current, cycle_start, start_sec, end_sec);
+        assert_eq!(salaried_inflow, 3000.0);
+        let (sal_start, sal_end, sal_spent, _) = compute_account_cycle_net(
+            "DEBIT",
+            &balances,
+            start_sec,
+            end_sec,
+            true,
+            effective_end_sec,
+            salaried_inflow,
+        );
+        assert_eq!(sal_start, Pence::from_pounds_f64(4000.0));
+        assert_eq!(sal_end, Pence::from_pounds_f64(950.0));
+        assert_eq!(sal_spent, Pence::from_pounds_f64(3050.0));
+
+        // 3. Completed historical cycle (!is_current) still reconciles historical salary even when Living off Savings is active.
+        let past_cycle_start = NaiveDate::from_ymd_opt(2026, 10, 25).unwrap();
+        let past_start_sec = ts(2026, 10, 25, 0);
+        let past_end_sec = ts(2026, 11, 25, 0);
+        let past_incomings =
+            select_cycle_incomings(false, true, &incomings, past_cycle_start, past_start_sec);
+        assert_eq!(past_incomings.len(), 1);
+        let past_inflow = get_account_payday_inflow(
+            1,
+            &past_incomings,
+            past_cycle_start,
+            past_start_sec,
+            past_end_sec,
+        );
+        assert_eq!(past_inflow, 3000.0);
     }
 }
