@@ -190,6 +190,7 @@ pub async fn build_dig_data(
     pool: &sqlx::PgPool,
     user_id: &str,
     limit: usize,
+    as_of: Option<NaiveDate>,
 ) -> Result<DigDataResponse, sqlx::Error> {
     // 1. Fetch geotagged transactions
     let rows = sqlx::query(
@@ -301,11 +302,11 @@ pub async fn build_dig_data(
 
     // 3. Resolve nominal payday
     let nominal_payday: u32 =
-        crate::savings_only::resolve_effective_nominal_payday(pool, user_id, None)
+        crate::savings_only::resolve_effective_nominal_payday(pool, user_id, as_of)
             .await
             .max(1) as u32;
 
-    let today = Local::now().date_naive();
+    let today = as_of.unwrap_or_else(|| Local::now().date_naive());
     let cycles = compute_cycles(today, nominal_payday);
 
     let limit_reached = transactions.len() >= limit;
@@ -328,8 +329,10 @@ pub async fn get_dig_page(
 ) -> Result<Html<String>, (StatusCode, String)> {
     let raw_uid = crate::pot::get_user_id_from_headers_or_default(&headers, query.user_id.as_deref());
     let resolved = resolve_user_id(&state.pool, &raw_uid).await;
+    let (today, is_time_travel) = crate::time_travel::get_effective_date(&headers);
+    let as_of = if is_time_travel { Some(today) } else { None };
     let data_limit = 2000;
-    let dig_data = build_dig_data(&state.pool, &resolved, data_limit)
+    let dig_data = build_dig_data(&state.pool, &resolved, data_limit, as_of)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
@@ -387,7 +390,9 @@ pub async fn get_dig_data_api(
 ) -> Result<Json<DigDataResponse>, (StatusCode, String)> {
     let raw_uid = crate::pot::get_user_id_from_headers_or_default(&headers, q.user_id.as_deref());
     let resolved = resolve_user_id(&state.pool, &raw_uid).await;
-    let dig_data = build_dig_data(&state.pool, &resolved, 2000)
+    let (today, is_time_travel) = crate::time_travel::get_effective_date(&headers);
+    let as_of = if is_time_travel { Some(today) } else { None };
+    let dig_data = build_dig_data(&state.pool, &resolved, 2000, as_of)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 

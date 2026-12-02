@@ -13,10 +13,8 @@ use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-#[allow(dead_code)]
 pub const GRUELLING_TOTAL_PENCE: i64 = 21667;
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LivingOffSavingsSettings {
@@ -35,7 +33,6 @@ impl Default for LivingOffSavingsSettings {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunwayStatus {
     Ok,
@@ -43,7 +40,6 @@ pub enum RunwayStatus {
     NoBurn,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunwayProjection {
@@ -56,7 +52,6 @@ pub struct RunwayProjection {
     pub status: RunwayStatus,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawSavingsAccount {
     pub id: i64,
@@ -67,7 +62,6 @@ pub struct RawSavingsAccount {
     pub latest_balance_timestamp: Option<i64>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavingsOnlyAccountDto {
@@ -80,7 +74,6 @@ pub struct SavingsOnlyAccountDto {
     pub excluded_reason: Option<String>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpendingPlanOptionDto {
@@ -91,7 +84,6 @@ pub struct SpendingPlanOptionDto {
     pub source: String,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EffectiveIncomeContext {
@@ -109,13 +101,11 @@ pub struct EffectiveIncomeContext {
 }
 
 /// Clamps a calendar payday to the valid day-of-month range `1..=31`.
-#[allow(dead_code)]
 pub fn clamp_payday(day: i32) -> i32 {
     day.clamp(1, 31)
 }
 
 /// Normalizes a spending plan selector key (`"active_pot"`, `"gruelling"`, or `"custom:<positive_i64>"`).
-#[allow(dead_code)]
 pub fn normalize_plan_key(raw: Option<&str>) -> String {
     let s = raw.unwrap_or("").trim();
     if s == "active_pot" || s == "gruelling" {
@@ -134,7 +124,6 @@ pub fn normalize_plan_key(raw: Option<&str>) -> String {
 }
 
 /// Resolves a spending plan option by key, falling back to `"active_pot"` if missing.
-#[allow(dead_code)]
 pub fn resolve_plan_option_by_key<'a>(
     options: &'a [SpendingPlanOptionDto],
     key: &str,
@@ -147,7 +136,6 @@ pub fn resolve_plan_option_by_key<'a>(
 }
 
 /// Adds `months` calendar months to `date`, clamping day-of-month to the target month's length.
-#[allow(dead_code)]
 pub fn add_months_clamped(date: NaiveDate, months: i64) -> NaiveDate {
     let total_months = (date.year() as i64) * 12 + ((date.month() - 1) as i64) + months;
     let new_year_i64 = total_months.div_euclid(12);
@@ -165,7 +153,6 @@ pub fn add_months_clamped(date: NaiveDate, months: i64) -> NaiveDate {
 }
 
 /// Projects remaining savings runway in calendar-stepped full months and floored remainder days.
-#[allow(dead_code)]
 pub fn compute_runway_projection(
     pot: Pence,
     monthly_burn: Pence,
@@ -224,7 +211,6 @@ pub fn compute_runway_projection(
 }
 
 /// Filters raw accounts to non-earmarked `SHORT_TERM_SAVINGS`, separating earmarked accounts with reasons.
-#[allow(dead_code)]
 pub fn filter_savings_only_accounts(
     accounts: Vec<RawSavingsAccount>,
     yearly_bills_account_id: Option<i64>,
@@ -274,7 +260,6 @@ pub fn filter_savings_only_accounts(
 }
 
 /// Loads persisted Living off Savings settings for `user_id` from `user_access`.
-#[allow(dead_code)]
 pub async fn load_living_off_savings_settings(
     pool: &PgPool,
     user_id: &str,
@@ -315,7 +300,6 @@ pub async fn load_living_off_savings_settings(
 }
 
 /// Persists Living off Savings settings for `user_id` on `user_access`.
-#[allow(dead_code)]
 pub async fn save_living_off_savings_settings(
     pool: &PgPool,
     user_id: &str,
@@ -347,12 +331,23 @@ pub async fn save_living_off_savings_settings(
 
 /// Queries non-archived `SHORT_TERM_SAVINGS` accounts with PostgreSQL `LATERAL` latest balances
 /// and filters out accounts earmarked for Yearly Bills Reserve or the active Monthly Pot.
-#[allow(dead_code)]
 pub async fn load_savings_only_accounts(
     pool: &PgPool,
     user_id: &str,
 ) -> Result<(Vec<SavingsOnlyAccountDto>, Vec<SavingsOnlyAccountDto>, Pence), sqlx::Error> {
+    load_savings_only_accounts_as_of(pool, user_id, None).await
+}
+
+/// Queries `SHORT_TERM_SAVINGS` accounts and latest balances up to `as_of` (when provided)
+/// and filters out accounts earmarked for Yearly Bills Reserve or the active Monthly Pot.
+pub async fn load_savings_only_accounts_as_of(
+    pool: &PgPool,
+    user_id: &str,
+    as_of: Option<NaiveDate>,
+) -> Result<(Vec<SavingsOnlyAccountDto>, Vec<SavingsOnlyAccountDto>, Pence), sqlx::Error> {
     let resolved = crate::spog::resolve_user_id(pool, user_id).await;
+    let as_of_epoch_end =
+        as_of.map(|d| d.and_hms_opt(23, 59, 59).unwrap().and_utc().timestamp());
 
     let account_rows = sqlx::query(
         r#"
@@ -369,16 +364,23 @@ pub async fn load_savings_only_accounts(
             FROM balance
             WHERE account_id = a.id
               AND (archived IS NULL OR archived = false)
+              AND ($2::bigint IS NULL OR (CASE WHEN timestamp > 100000000000 THEN timestamp / 1000 ELSE timestamp END) <= $2)
             ORDER BY (CASE WHEN timestamp > 100000000000 THEN timestamp / 1000 ELSE timestamp END) DESC NULLS LAST, id DESC
             LIMIT 1
         ) b ON true
         WHERE COALESCE(a.user_id, a.userid, a."userId") = $1
-          AND (a.archived IS NULL OR a.archived = false)
+          AND (
+            ($2::bigint IS NULL AND (a.archived IS NULL OR a.archived = false))
+            OR ($2::bigint IS NOT NULL
+                AND (a.created_at IS NULL OR a.created_at = 0 OR (CASE WHEN a.created_at > 100000000000 THEN a.created_at / 1000 ELSE a.created_at END) <= $2)
+                AND (a.archived IS NULL OR a.archived = false OR (a.archived_at IS NOT NULL AND (CASE WHEN a.archived_at > 100000000000 THEN a.archived_at / 1000 ELSE a.archived_at END) > $2)))
+          )
           AND UPPER(a.type) = 'SHORT_TERM_SAVINGS'
         ORDER BY a.name ASC, a.id ASC
         "#,
     )
     .bind(&resolved)
+    .bind(as_of_epoch_end)
     .fetch_all(pool)
     .await?;
 
@@ -442,7 +444,6 @@ pub async fn load_savings_only_accounts(
 }
 
 /// Loads selectable spending plan options: Active Monthly Pot (if present), custom presets, and Gruelling.
-#[allow(dead_code)]
 pub async fn load_spending_plan_options(
     pool: &PgPool,
     user_id: &str,
@@ -565,7 +566,6 @@ pub async fn load_spending_plan_options(
 
 /// Resolves the effective monthly income, payday, and Living off Savings context.
 /// Time Travel (`as_of.is_some()`) always resolves historical DB `incoming` records.
-#[allow(dead_code)]
 pub async fn resolve_effective_income_context(
     pool: &PgPool,
     user_id: &str,
@@ -648,7 +648,6 @@ pub async fn resolve_effective_income_context(
 
 /// Resolves the effective nominal payday (Living off Savings payday when active and not time-traveling,
 /// otherwise the DB `incoming` payday with default `25`).
-#[allow(dead_code)]
 pub async fn resolve_effective_nominal_payday(
     pool: &PgPool,
     user_id: &str,
@@ -790,9 +789,12 @@ pub async fn load_savings_only_snapshot(
     let resolved = crate::spog::resolve_user_id(pool, raw_user_id).await;
     let settings = load_living_off_savings_settings(pool, &resolved).await;
     let is_living_off_savings = settings.enabled && !is_time_travel;
+    let as_of_opt = if is_time_travel { Some(today) } else { None };
+    let as_of_epoch_end =
+        as_of_opt.map(|d| d.and_hms_opt(23, 59, 59).unwrap().and_utc().timestamp());
 
     let (included_accounts, excluded_accounts, pot) =
-        load_savings_only_accounts(pool, &resolved).await?;
+        load_savings_only_accounts_as_of(pool, &resolved, as_of_opt).await?;
     let plan_options = load_spending_plan_options(pool, &resolved).await?;
 
     let requested_plan_key = plan_override
@@ -809,11 +811,10 @@ pub async fn load_savings_only_snapshot(
         .map(|p| p.key.clone())
         .unwrap_or_else(|| "active_pot".to_string());
 
-    let outgoings = crate::db::list_outgoings_as_of(pool, &resolved, None).await?;
+    let outgoings = crate::db::list_outgoings_as_of(pool, &resolved, as_of_opt).await?;
     let recurring_outgoings =
         Pence::from_pounds_f32(crate::models::total_monthly_recurring_outgoings(&outgoings));
 
-    let as_of_opt = if is_time_travel { Some(today) } else { None };
     let nominal_payday = resolve_effective_nominal_payday(pool, &resolved, as_of_opt).await;
     let anchored_payday_date =
         crate::anchoring::get_actual_payday_date(nominal_payday, today.year(), today.month());
@@ -824,7 +825,7 @@ pub async fn load_savings_only_snapshot(
         today,
         nominal_payday,
         &outgoings,
-        None,
+        as_of_epoch_end,
     )
     .await;
     let yearly_bills_reserve = match yearly_reserve_info {
@@ -880,7 +881,7 @@ pub fn build_status_json(
         "payday": ctx.nominal_payday,
         "anchoredPaydayDate": anchored_payday_date,
         "potPence": ctx.short_term_savings_pot.as_pence(),
-        "monthlyBurnPence": ctx.incoming_total.as_pence(),
+        "monthlyBurnPence": ctx.runway.monthly_burn.as_pence(),
         "fullMonths": ctx.runway.full_months,
         "remDays": ctx.runway.rem_days,
         "decimalMonths": ctx.runway.decimal_months,
@@ -913,22 +914,13 @@ pub async fn get_savings_only_page(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, (StatusCode, String)> {
-    if !crate::management::is_authenticated(&headers)
-        && !query.contains_key("userId")
-        && !query.contains_key("user_id")
-    {
+    if !crate::management::is_authenticated(&headers) {
         return Ok(crate::landing::auth_redirect(Some("/savingsOnly"))
             .await
             .into_response());
     }
 
-    let raw_uid = crate::pot::get_user_id_from_headers_or_default(
-        &headers,
-        query
-            .get("userId")
-            .or_else(|| query.get("user_id"))
-            .map(|s| s.as_str()),
-    );
+    let raw_uid = crate::pot::get_user_id_from_headers_or_default(&headers, None);
     let (today, is_time_travel) = crate::time_travel::get_effective_date(&headers);
 
     let snap = load_savings_only_snapshot(
@@ -968,10 +960,7 @@ pub async fn get_savings_only_api(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, (StatusCode, String)> {
-    if !crate::management::is_authenticated(&headers)
-        && !query.contains_key("userId")
-        && !query.contains_key("user_id")
-    {
+    if !crate::management::is_authenticated(&headers) {
         return Ok((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Unauthorized" })),
@@ -979,13 +968,7 @@ pub async fn get_savings_only_api(
             .into_response());
     }
 
-    let raw_uid = crate::pot::get_user_id_from_headers_or_default(
-        &headers,
-        query
-            .get("userId")
-            .or_else(|| query.get("user_id"))
-            .map(|s| s.as_str()),
-    );
+    let raw_uid = crate::pot::get_user_id_from_headers_or_default(&headers, None);
     let (today, is_time_travel) = crate::time_travel::get_effective_date(&headers);
 
     let snap = load_savings_only_snapshot(
@@ -1039,22 +1022,12 @@ pub async fn get_savings_only_api(
 pub async fn get_savings_only_status_api(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    if !crate::management::is_authenticated(&headers)
-        && !query.contains_key("userId")
-        && !query.contains_key("user_id")
-    {
+    if !crate::management::is_authenticated(&headers) {
         return Ok(Json(unauthenticated_status_json()));
     }
 
-    let raw_uid = crate::pot::get_user_id_from_headers_or_default(
-        &headers,
-        query
-            .get("userId")
-            .or_else(|| query.get("user_id"))
-            .map(|s| s.as_str()),
-    );
+    let raw_uid = crate::pot::get_user_id_from_headers_or_default(&headers, None);
     let resolved = crate::spog::resolve_user_id(&state.pool, &raw_uid).await;
     let (today, is_time_travel) = crate::time_travel::get_effective_date(&headers);
     let as_of = if is_time_travel { Some(today) } else { None };
@@ -1376,5 +1349,60 @@ mod tests {
         assert_eq!(guest["enabled"], false);
         assert_eq!(guest["authenticated"], false);
         assert_eq!(guest["status"], "no_burn");
+
+        // Disabled / Time-Travel context with non-zero salaried incoming_total must still report 0 burn
+        let disabled_ctx = EffectiveIncomeContext {
+            is_living_off_savings: false,
+            savings_plan_paused: false,
+            nominal_payday: 25,
+            incoming_total: Pence::from_pence(350_000),
+            recurring_outgoings: Pence::ZERO,
+            yearly_bills_reserve: Pence::ZERO,
+            spending_plan_total: Pence::ZERO,
+            selected_plan: None,
+            short_term_savings_pot: Pence::ZERO,
+            runway: compute_runway_projection(Pence::ZERO, Pence::ZERO, today),
+            settings: LivingOffSavingsSettings::default(),
+        };
+        let disabled_status = build_status_json("user-1", &disabled_ctx, today);
+        assert_eq!(disabled_status["enabled"], false);
+        assert_eq!(disabled_status["potPence"], 0);
+        assert_eq!(disabled_status["monthlyBurnPence"], 0);
+        assert_eq!(disabled_status["status"], "no_burn");
+    }
+
+    #[tokio::test]
+    async fn test_savings_only_routes_reject_unauthenticated_even_with_userid_query() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5434/monmon")
+            .expect("lazy pool URL should parse");
+        let state = Arc::new(AppState { pool });
+        let headers = HeaderMap::new();
+        let mut query = HashMap::new();
+        query.insert("userId".to_string(), "demo".to_string());
+
+        let page_resp = get_savings_only_page(State(state.clone()), headers.clone(), Query(query.clone()))
+            .await
+            .expect("unauthenticated page handler should return redirect response");
+        assert!(page_resp.status().is_redirection());
+        let loc = page_resp
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(loc.starts_with("/login"), "expected redirect to /login, got {}", loc);
+
+        let api_resp = get_savings_only_api(State(state.clone()), headers.clone(), Query(query))
+            .await
+            .expect("unauthenticated api handler should return 401 response");
+        assert_eq!(api_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let Json(status_val) = get_savings_only_status_api(State(state), headers)
+            .await
+            .expect("unauthenticated status handler should return guest JSON");
+        assert_eq!(status_val["authenticated"], false);
+        assert_eq!(status_val["enabled"], false);
+        assert_eq!(status_val["potPence"], 0);
+        assert_eq!(status_val["monthlyBurnPence"], 0);
     }
 }

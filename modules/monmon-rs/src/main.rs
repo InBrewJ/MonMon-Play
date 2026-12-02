@@ -1212,7 +1212,9 @@ async fn get_spending_pace_page_handler(
         .get("cycle")
         .and_then(|c| c.parse().ok())
         .unwrap_or(0);
-    spog::get_spending_pace_page(&state, &user_id, cycle_offset).await
+    let (effective_date, is_time_travel) = crate::time_travel::get_effective_date(&headers);
+    let as_of = if is_time_travel { Some(effective_date) } else { None };
+    spog::get_spending_pace_page(&state, &user_id, cycle_offset, as_of).await
 }
 
 async fn apply_cache_control_headers(response: Response) -> Response {

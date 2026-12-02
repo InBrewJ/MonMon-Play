@@ -1519,14 +1519,17 @@ pub async fn get_spending_pace_page(
     state: &std::sync::Arc<crate::AppState>,
     raw_user_id: &str,
     cycle_offset: i32,
+    as_of: Option<chrono::NaiveDate>,
 ) -> Result<axum::response::Html<String>, (axum::http::StatusCode, String)> {
     let user_id = resolve_user_id(&state.pool, raw_user_id).await;
     let available_cycles =
-        crate::historic_spent::calculate_historic_cycles(&state.pool, &user_id, 12)
+        crate::historic_spent::calculate_historic_cycles(&state.pool, &user_id, 12, as_of)
             .await
             .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let today = Local::now().date_naive();
+    let today = as_of.unwrap_or_else(|| Local::now().date_naive());
+    let as_of_epoch_end =
+        as_of.map(|d| d.and_hms_opt(23, 59, 59).unwrap().and_utc().timestamp());
     let available_cycles_count = available_cycles.len();
     let safe_offset = (cycle_offset.max(0) as usize).min(available_cycles_count.saturating_sub(1));
 
@@ -1614,7 +1617,7 @@ pub async fn get_spending_pace_page(
 
         let chunk_spent = if !is_future {
             let effective_end_sec = if is_current {
-                chrono::Utc::now().timestamp()
+                as_of_epoch_end.unwrap_or_else(|| chrono::Utc::now().timestamp())
             } else {
                 chunk_end_sec
             };

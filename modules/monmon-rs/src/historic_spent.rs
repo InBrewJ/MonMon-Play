@@ -1546,13 +1546,16 @@ pub async fn calculate_historic_cycles(
     pool: &PgPool,
     user_id: &str,
     _num_cycles: usize,
+    as_of: Option<NaiveDate>,
 ) -> Result<Vec<HistoricCycleDto>, sqlx::Error> {
-    let spog = crate::spog::calculate_spog(pool, user_id).await?;
-    let income_ctx = crate::savings_only::resolve_effective_income_context(pool, user_id, None).await?;
-    let nominal_payday = crate::savings_only::resolve_effective_nominal_payday(pool, user_id, None)
+    let spog = crate::spog::calculate_spog_as_of(pool, user_id, as_of).await?;
+    let income_ctx = crate::savings_only::resolve_effective_income_context(pool, user_id, as_of).await?;
+    let nominal_payday = crate::savings_only::resolve_effective_nominal_payday(pool, user_id, as_of)
         .await
         .max(1);
-    let today = Local::now().date_naive();
+    let today = as_of.unwrap_or_else(|| Local::now().date_naive());
+    let as_of_epoch_end =
+        as_of.map(|d| d.and_hms_opt(23, 59, 59).unwrap().and_utc().timestamp());
 
     let accounts_rows = sqlx::query(
         r#"
@@ -1775,7 +1778,7 @@ pub async fn calculate_historic_cycles(
             .timestamp();
 
         let effective_end_sec = if is_current {
-            Utc::now().timestamp()
+            as_of_epoch_end.unwrap_or_else(|| Utc::now().timestamp())
         } else {
             end_sec
         };
@@ -1788,7 +1791,7 @@ pub async fn calculate_historic_cycles(
         };
 
         // Determine active pot intervals for this cycle via shared resolver (matches SPOG).
-        let active_intervals_in_cycle = resolve_cycle_pot_intervals(&pots, start_sec, end_sec, is_current, None);
+        let active_intervals_in_cycle = resolve_cycle_pot_intervals(&pots, start_sec, end_sec, is_current, as_of_epoch_end);
         let active_pot = if is_current {
             active_intervals_in_cycle
                 .iter()
@@ -2046,8 +2049,10 @@ pub async fn get_historic_spent_page(
         query.get("userId").or_else(|| query.get("user_id")).map(|s| s.as_str()),
     );
     let user_id = crate::spog::resolve_user_id(&state.pool, &raw_uid).await;
+    let (today, is_time_travel) = crate::time_travel::get_effective_date(&headers);
+    let as_of = if is_time_travel { Some(today) } else { None };
 
-    let cycles = calculate_historic_cycles(&state.pool, &user_id, 12)
+    let cycles = calculate_historic_cycles(&state.pool, &user_id, 12, as_of)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 

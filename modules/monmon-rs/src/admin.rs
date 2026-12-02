@@ -388,7 +388,12 @@ pub async fn post_living_off_savings(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Form(form): Form<LivingOffSavingsForm>,
-) -> Result<Redirect, (StatusCode, String)> {
+) -> Result<Response, (StatusCode, String)> {
+    if !crate::management::is_authenticated(&headers) {
+        return Ok(crate::landing::auth_redirect(Some("/settings"))
+            .await
+            .into_response());
+    }
     let raw_uid = get_user_id_from_headers_or_default(&headers, None);
     let user_id = resolve_user_id(&state.pool, &raw_uid).await;
     let settings = parse_living_off_savings_form(&form);
@@ -396,7 +401,7 @@ pub async fn post_living_off_savings(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     crate::ed::clear_ed_cache(&user_id);
-    Ok(Redirect::to("/settings#living-off-savings-card"))
+    Ok(Redirect::to("/settings#living-off-savings-card").into_response())
 }
 
 pub async fn post_settings(
@@ -698,5 +703,30 @@ mod tests {
             .expect("Inactive SettingsTemplate should render");
         assert!(off_html.contains("OFF"));
         assert!(!off_html.contains("id=\"living-off-savings-toggle\"\n                               name=\"living_off_savings\"\n                               value=\"on\"\n                               checked"));
+    }
+
+    #[tokio::test]
+    async fn test_post_living_off_savings_requires_auth() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5434/monmon")
+            .expect("lazy pool URL should parse");
+        let state = Arc::new(AppState { pool });
+        let headers = HeaderMap::new();
+        let form = LivingOffSavingsForm {
+            living_off_savings: Some("on".to_string()),
+            living_off_savings_payday: Some("10".to_string()),
+            living_off_savings_plan_key: Some("gruelling".to_string()),
+        };
+
+        let resp = post_living_off_savings(State(state), headers, Form(form))
+            .await
+            .expect("unauthenticated POST should redirect rather than touch DB");
+        assert!(resp.status().is_redirection());
+        let loc = resp
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert_eq!(loc, "/login?return_to=%2Fsettings");
     }
 }

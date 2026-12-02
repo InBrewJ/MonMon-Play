@@ -504,40 +504,6 @@ pub fn deduct_deficit_from_slice(current_slice: f32, unallocated: f32) -> f32 {
 // Database Helpers & Loaders
 // -------------------------------------------------------------
 
-#[allow(dead_code)]
-pub async fn get_user_incoming_total(pool: &PgPool, user_id: &str) -> f32 {
-    let row = sqlx::query(
-        r#"
-        SELECT COALESCE(SUM(netvalue), 0.0)::real AS total
-        FROM incoming
-        WHERE (userid = $1 OR user_id = $1)
-          AND (archived IS NULL OR archived = false)
-        "#,
-    )
-    .bind(user_id)
-    .fetch_one(pool)
-    .await;
-
-    match row {
-        Ok(r) => r.get::<f32, _>("total"),
-        Err(_) => 0.0,
-    }
-}
-
-#[allow(dead_code)]
-pub async fn get_user_nominal_payday(pool: &PgPool, user_id: &str) -> i32 {
-    sqlx::query_scalar(
-        "SELECT incomingmonthday FROM incoming WHERE (userid = $1 OR user_id = $1) AND (archived IS NULL OR archived = false) AND payday = true ORDER BY id ASC LIMIT 1",
-    )
-    .bind(user_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or(25)
-    .max(1)
-}
-
 pub async fn get_or_create_active_plan(pool: &PgPool, user_id: &str) -> Result<SavingsPlanDto, sqlx::Error> {
     get_or_create_active_plan_for_date(pool, user_id, chrono::Local::now().date_naive(), None).await
 }

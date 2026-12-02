@@ -292,27 +292,56 @@ pub fn build_monthly_pot_allocations(
             || linked_pot_acc_ids.contains(&sid)
     });
 
-    let fallback_pot_acc_id = primary_external_pot_acc_id.or_else(|| {
-        if pot_uses_source_acc {
-            source_acc_id
-        } else {
-            None
-        }
-    });
+    let primary_fallback_debit_acc_id = if pot_id == 0
+        && primary_external_pot_acc_id.is_none()
+        && !pot_uses_source_acc
+    {
+        let mut candidates: Vec<(i64, bool, i32)> = acc_map
+            .iter()
+            .filter_map(|(&aid, (_, atype, _))| {
+                let upper = atype.to_uppercase();
+                let type_rank = if upper == "DEBIT" {
+                    0
+                } else if upper == "CURRENT" {
+                    1
+                } else {
+                    return None;
+                };
+                Some((aid, !is_source_account(aid), type_rank))
+            })
+            .collect();
+        candidates.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        candidates.first().map(|(aid, _, _)| *aid)
+    } else {
+        None
+    };
+
+    let fallback_pot_acc_id = primary_external_pot_acc_id
+        .or_else(|| {
+            if pot_uses_source_acc {
+                source_acc_id
+            } else {
+                None
+            }
+        })
+        .or(primary_fallback_debit_acc_id);
 
     let mut allocated_pot_total = 0.0f32;
     for (idx, sec) in raw_sections.into_iter().enumerate() {
+        let amt = (sec.amount * 100.0).round() / 100.0;
+        if amt < 0.005 {
+            continue;
+        }
         let target_acc_id = sec
             .account_id
             .filter(|aid| acc_map.contains_key(aid) || is_source_account(*aid))
             .or(fallback_pot_acc_id);
 
         if let Some(dest_id) = target_acc_id {
-            let amt = (sec.amount * 100.0).round() / 100.0;
-            if amt < 0.005 {
-                continue;
-            }
-
             if is_source_account(dest_id) {
                 allocated_pot_total += amt;
                 let desc = format!(
@@ -354,6 +383,22 @@ pub fn build_monthly_pot_allocations(
                     breakdown: Vec::new(),
                 });
             }
+        } else {
+            allocated_pot_total += amt;
+            let desc = format!(
+                "Monthly pot living allowance for {} (unassigned; retained in {})",
+                sec.heading, source_acc_name
+            );
+            direct_pot_items.push(DirectPotItemDto {
+                id: format!("direct_pot_{}_{}", pot_id, idx + 1),
+                heading: sec.heading.clone(),
+                title: format!("{} (Monthly Pot)", sec.heading),
+                amount: amt,
+                amount_formatted: format!("{:.2}", amt),
+                account_id: 0,
+                account_name: "Monthly Pot (Unassigned)".to_string(),
+                description: desc,
+            });
         }
     }
 
@@ -402,6 +447,21 @@ pub fn build_monthly_pot_allocations(
                     breakdown: Vec::new(),
                 });
             }
+        } else if pot_id == 0 || !direct_pot_items.is_empty() {
+            let desc = format!(
+                "Remaining living allowance to reach MAX / mo (£{:.2}), unassigned",
+                max_pot_allowance
+            );
+            direct_pot_items.push(DirectPotItemDto {
+                id: format!("direct_pot_{}_remainder", pot_id),
+                heading: "Remaining Living Allowance".to_string(),
+                title: "Remaining Living Allowance (Monthly Pot)".to_string(),
+                amount: remainder,
+                amount_formatted: format!("{:.2}", remainder),
+                account_id: 0,
+                account_name: "Monthly Pot (Unassigned)".to_string(),
+                description: desc,
+            });
         }
     }
 
@@ -598,6 +658,15 @@ pub struct PaydayCoverageResult {
     pub outgoings_funding_plan: Vec<OutgoingsFundingStepDto>,
 }
 
+fn clamp_non_negative_money(val: f32) -> f32 {
+    let rounded = (val.max(0.0) * 100.0).round() / 100.0;
+    if rounded <= 0.0 {
+        0.0
+    } else {
+        rounded
+    }
+}
+
 /// Evaluates commitment coverage and runs the 4-tier liquidity waterfall.
 /// When `living_off_savings_active` is true, salary `monthly_income` is ignored (treated as `£0.00`),
 /// the primary source `SHORT_TERM_SAVINGS` balance funds commitments first, and any shortfall draws
@@ -622,7 +691,7 @@ pub fn evaluate_payday_coverage_and_waterfall(
     liquidity_pool: Vec<LiquidityPoolItem>,
 ) -> PaydayCoverageResult {
     let tier1_covered = if living_off_savings_active {
-        ((source_acc_bal.max(0.0) * 100.0).round()) / 100.0
+        clamp_non_negative_money(source_acc_bal)
     } else {
         monthly_income_rounded
     };
@@ -630,15 +699,12 @@ pub fn evaluate_payday_coverage_and_waterfall(
     let total_funding_capacity =
         ((tier1_covered + total_savings + total_debit + total_credit) * 100.0).round() / 100.0;
 
-    let income_alone_covers = total_commitments_rounded <= 0.005
-        || (!living_off_savings_active && monthly_income_rounded >= (total_commitments_rounded - 0.005));
+    let income_alone_covers = !living_off_savings_active
+        && (total_commitments_rounded <= 0.005
+            || monthly_income_rounded >= (total_commitments_rounded - 0.005));
 
     if income_alone_covers {
-        let cushion = if living_off_savings_active {
-            ((tier1_covered + total_savings - total_commitments_rounded).max(0.0) * 100.0).round() / 100.0
-        } else {
-            ((monthly_income_rounded - total_commitments_rounded).max(0.0) * 100.0).round() / 100.0
-        };
+        let cushion = clamp_non_negative_money(monthly_income_rounded - total_commitments_rounded);
         return PaydayCoverageResult {
             income_alone_covers: true,
             show_coverage_indicator: false,
@@ -654,13 +720,13 @@ pub fn evaluate_payday_coverage_and_waterfall(
         };
     }
 
-    let topup = ((total_commitments_rounded - tier1_covered).max(0.0) * 100.0).round() / 100.0;
+    let topup = clamp_non_negative_money(total_commitments_rounded - tier1_covered);
     let capacity_savings = ((tier1_covered + total_savings) * 100.0).round() / 100.0;
     let capacity_debit = ((capacity_savings + total_debit) * 100.0).round() / 100.0;
     let capacity_credit = ((capacity_debit + total_credit) * 100.0).round() / 100.0;
 
     if living_off_savings_active && tier1_covered >= (total_commitments_rounded - 0.005) {
-        let cushion = ((capacity_savings - total_commitments_rounded) * 100.0).round() / 100.0;
+        let cushion = clamp_non_negative_money(capacity_savings - total_commitments_rounded);
         let desc = format!(
             "Living off Savings active (no salary income) • £{:.2} commitments covered directly by {} (Balance: £{:.2})",
             total_commitments_rounded, source_acc_name, tier1_covered
@@ -681,7 +747,7 @@ pub fn evaluate_payday_coverage_and_waterfall(
     }
 
     if capacity_savings >= (total_commitments_rounded - 0.005) {
-        let cushion = ((capacity_savings - total_commitments_rounded) * 100.0).round() / 100.0;
+        let cushion = clamp_non_negative_money(capacity_savings - total_commitments_rounded);
         let (title, badge, desc) = if living_off_savings_active {
             (
                 "Primary Savings Topped Up by Short-Term Savings".to_string(),
@@ -747,8 +813,8 @@ pub fn evaluate_payday_coverage_and_waterfall(
     }
 
     if capacity_debit >= (total_commitments_rounded - 0.005) {
-        let cushion = ((capacity_debit - total_commitments_rounded) * 100.0).round() / 100.0;
-        let debit_needed = ((total_commitments_rounded - capacity_savings) * 100.0).round() / 100.0;
+        let cushion = clamp_non_negative_money(capacity_debit - total_commitments_rounded);
+        let debit_needed = clamp_non_negative_money(total_commitments_rounded - capacity_savings);
         let (title, desc) = if living_off_savings_active {
             (
                 "Short-Term Savings Exhausted: Shortfall Filled by Debit Cash".to_string(),
@@ -789,8 +855,8 @@ pub fn evaluate_payday_coverage_and_waterfall(
     }
 
     if capacity_credit >= (total_commitments_rounded - 0.005) {
-        let cushion = ((capacity_credit - total_commitments_rounded) * 100.0).round() / 100.0;
-        let credit_needed = ((total_commitments_rounded - capacity_debit) * 100.0).round() / 100.0;
+        let cushion = clamp_non_negative_money(capacity_credit - total_commitments_rounded);
+        let credit_needed = clamp_non_negative_money(total_commitments_rounded - capacity_debit);
         let (title, desc) = if living_off_savings_active {
             (
                 "Short-Term Savings Exhausted: Shortfall Covered by Credit".to_string(),
@@ -830,7 +896,7 @@ pub fn evaluate_payday_coverage_and_waterfall(
         };
     }
 
-    let deficit = ((total_commitments_rounded - capacity_credit) * 100.0).round() / 100.0;
+    let deficit = clamp_non_negative_money(total_commitments_rounded - capacity_credit);
     let (title, desc) = if living_off_savings_active {
         (
             "Transfer & Outgoings Shortfall: Insufficient Short-Term Savings & Credit".to_string(),
@@ -978,19 +1044,22 @@ pub async fn calculate_payday_window(
     payday_date: NaiveDate,
     cycle_type: &str,
     nominal_payday: i32,
+    as_of: Option<NaiveDate>,
 ) -> Result<PaydayWindowDto, sqlx::Error> {
-    let today = Local::now().date_naive();
+    let today = as_of.unwrap_or_else(|| Local::now().date_naive());
+    let as_of_epoch_end =
+        as_of.map(|d| d.and_hms_opt(23, 59, 59).unwrap().and_utc().timestamp());
     let is_today = today == payday_date;
     let days_away = (payday_date - today).num_days() as i32;
 
-    let income_ctx = crate::savings_only::resolve_effective_income_context(pool, resolved_uid, None).await?;
+    let income_ctx = crate::savings_only::resolve_effective_income_context(pool, resolved_uid, as_of).await?;
     let living_off_savings_active = income_ctx.is_living_off_savings;
 
     // 1. Identify primary source account (highest non-earmarked SHORT_TERM_SAVINGS in Living off Savings mode;
     //    salary / primary current account otherwise).
     let (included_sts_accounts, excluded_sts_accounts) = if living_off_savings_active {
         let (inc, exc, _) =
-            crate::savings_only::load_savings_only_accounts(pool, resolved_uid).await?;
+            crate::savings_only::load_savings_only_accounts_as_of(pool, resolved_uid, as_of).await?;
         (inc, exc)
     } else {
         (Vec::new(), Vec::new())
@@ -1003,7 +1072,14 @@ pub async fn calculate_payday_window(
         let source_acc_row = sqlx::query(
             r#"
             SELECT a.id, a.name, a.type,
-                   COALESCE((SELECT value FROM balance b WHERE b.account_id = a.id AND (b.archived IS NULL OR b.archived = false) ORDER BY b.timestamp DESC LIMIT 1), 0.0)::real AS bal
+                   COALESCE((
+                       SELECT value FROM balance b
+                       WHERE b.account_id = a.id
+                         AND (b.archived IS NULL OR b.archived = false)
+                         AND ($2::bigint IS NULL OR (CASE WHEN b.timestamp > 100000000000 THEN b.timestamp / 1000 ELSE b.timestamp END) <= $2)
+                       ORDER BY (CASE WHEN b.timestamp > 100000000000 THEN b.timestamp / 1000 ELSE b.timestamp END) DESC NULLS LAST, b.id DESC
+                       LIMIT 1
+                   ), 0.0)::real AS bal
             FROM account a
             WHERE (a.userid = $1 OR a.user_id = $1)
               AND (a.archived IS NULL OR a.archived = false)
@@ -1024,6 +1100,7 @@ pub async fn calculate_payday_window(
             "#,
         )
         .bind(resolved_uid)
+        .bind(as_of_epoch_end)
         .fetch_optional(pool)
         .await?;
 
@@ -1049,7 +1126,14 @@ pub async fn calculate_payday_window(
             a.id AS account_id,
             a.name AS account_name,
             a.type AS account_type,
-            COALESCE((SELECT value FROM balance b WHERE b.account_id = a.id AND (b.archived IS NULL OR b.archived = false) ORDER BY b.timestamp DESC LIMIT 1), 0.0)::real AS current_bal,
+            COALESCE((
+                SELECT value FROM balance b
+                WHERE b.account_id = a.id
+                  AND (b.archived IS NULL OR b.archived = false)
+                  AND ($2::bigint IS NULL OR (CASE WHEN b.timestamp > 100000000000 THEN b.timestamp / 1000 ELSE b.timestamp END) <= $2)
+                ORDER BY (CASE WHEN b.timestamp > 100000000000 THEN b.timestamp / 1000 ELSE b.timestamp END) DESC NULLS LAST, b.id DESC
+                LIMIT 1
+            ), 0.0)::real AS current_bal,
             o.id AS outgoing_id,
             o.name AS outgoing_name,
             o.cost::real AS outgoing_cost,
@@ -1058,8 +1142,13 @@ pub async fn calculate_payday_window(
         FROM outgoing o
         JOIN account a ON o.account_id = a.id
         WHERE (o.userid = $1 OR o.user_id = $1)
-          AND (o.archived IS NULL OR o.archived = false)
-          AND (o.paused IS NULL OR o.paused = false)
+          AND (
+            ($2::bigint IS NULL AND (o.archived IS NULL OR o.archived = false) AND (o.paused IS NULL OR o.paused = false))
+            OR ($2::bigint IS NOT NULL
+                AND (o.created_at IS NULL OR (CASE WHEN o.created_at > 100000000000 THEN o.created_at / 1000 ELSE o.created_at END) <= $2)
+                AND (o.archived IS NULL OR o.archived = false OR (o.archived_at IS NOT NULL AND (CASE WHEN o.archived_at > 100000000000 THEN o.archived_at / 1000 ELSE o.archived_at END) > $2))
+                AND (o.paused IS NULL OR o.paused = false OR (COALESCE(o.paused_at, o.pausedat) IS NOT NULL AND (CASE WHEN COALESCE(o.paused_at, o.pausedat) > 100000000000 THEN COALESCE(o.paused_at, o.pausedat) / 1000 ELSE COALESCE(o.paused_at, o.pausedat) END) > $2)))
+          )
           AND (o.hiddenfromtotal IS NULL OR o.hiddenfromtotal = false)
           AND (o.outgoingmonth IS NULL OR o.outgoingmonth = 0)
           AND (a.archived IS NULL OR a.archived = false)
@@ -1067,6 +1156,7 @@ pub async fn calculate_payday_window(
         "#,
     )
     .bind(resolved_uid)
+    .bind(as_of_epoch_end)
     .fetch_all(pool)
     .await
     .unwrap_or_default();
@@ -1182,9 +1272,15 @@ pub async fn calculate_payday_window(
     let mut direct_pot_items: Vec<DirectPotItemDto> = Vec::new();
 
     let active_savings_plan_dto =
-        crate::savings_plan::get_or_create_active_plan_for_date(pool, resolved_uid, payday_date, None)
-            .await
-            .ok();
+        crate::savings_plan::get_or_create_active_plan_for_date_as_of(
+            pool,
+            resolved_uid,
+            payday_date,
+            None,
+            as_of,
+        )
+        .await
+        .ok();
     let max_pot_allowance = active_savings_plan_dto
         .as_ref()
         .map(|p| p.breadline_month())
@@ -1214,7 +1310,7 @@ pub async fn calculate_payday_window(
     };
 
     if active_pot_row.is_some() || selected_plan_override.is_some() {
-        let (pot_id, linked_pot_acc_ids, legacy_account_ids, pot_sections_json, pot_legacy_amounts) =
+        let (pot_id, mut linked_pot_acc_ids, legacy_account_ids, pot_sections_json, pot_legacy_amounts) =
             if let Some(ref pr) = active_pot_row {
                 let pid: i64 = pr.get("id");
                 let sp_sections_json: Option<String> = pr.get("spending_plan_sections_json");
@@ -1250,24 +1346,48 @@ pub async fn calculate_payday_window(
         let all_user_acc_rows = sqlx::query(
             r#"
             SELECT a.id, a.name, a.type,
-                   COALESCE((SELECT value FROM balance b WHERE b.account_id = a.id AND (b.archived IS NULL OR b.archived = false) ORDER BY b.timestamp DESC LIMIT 1), 0.0)::real AS bal
+                   COALESCE((
+                       SELECT value FROM balance b
+                       WHERE b.account_id = a.id
+                         AND (b.archived IS NULL OR b.archived = false)
+                         AND ($2::bigint IS NULL OR (CASE WHEN b.timestamp > 100000000000 THEN b.timestamp / 1000 ELSE b.timestamp END) <= $2)
+                       ORDER BY (CASE WHEN b.timestamp > 100000000000 THEN b.timestamp / 1000 ELSE b.timestamp END) DESC NULLS LAST, b.id DESC
+                       LIMIT 1
+                   ), 0.0)::real AS bal
             FROM account a
             WHERE (a.userid = $1 OR a.user_id = $1)
               AND (a.archived IS NULL OR a.archived = false)
+            ORDER BY CASE WHEN UPPER(a.type) = 'DEBIT' THEN 0 WHEN UPPER(a.type) = 'CURRENT' THEN 1 ELSE 2 END, a.id ASC
             "#,
         )
         .bind(resolved_uid)
+        .bind(as_of_epoch_end)
         .fetch_all(pool)
         .await
         .unwrap_or_default();
 
         let mut acc_map: std::collections::HashMap<i64, (String, String, f32)> = std::collections::HashMap::new();
+        let mut primary_debit_acc_id: Option<i64> = None;
         for ar in all_user_acc_rows {
             let aid: i64 = ar.get("id");
             let aname: String = ar.get("name");
             let atype: String = ar.get("type");
             let abal: f32 = ar.get("bal");
+            if primary_debit_acc_id.is_none()
+                && (atype.eq_ignore_ascii_case("DEBIT") || atype.eq_ignore_ascii_case("CURRENT"))
+            {
+                primary_debit_acc_id = Some(aid);
+            }
             acc_map.insert(aid, (aname, atype, abal));
+        }
+
+        if selected_plan_override.is_some()
+            && linked_pot_acc_ids.is_empty()
+            && legacy_account_ids == (None, None, None, None)
+        {
+            if let Some(pid) = primary_debit_acc_id {
+                linked_pot_acc_ids.push(pid);
+            }
         }
 
         let (effective_pot_allowance, effective_sections_json, effective_legacy_amounts) =
@@ -1304,7 +1424,7 @@ pub async fn calculate_payday_window(
     let mut savings_items = Vec::new();
 
     // 4. Yearly Outgoings Autosave / Sinking Fund Reserve (MonMon Calculated) & Cycle Yearly Coverage
-    let all_user_outgoings = crate::db::list_outgoings(pool, resolved_uid)
+    let all_user_outgoings = crate::db::list_outgoings_as_of(pool, resolved_uid, as_of)
         .await
         .unwrap_or_default();
     let cycle_yearly_bills_coverage = crate::db::load_cycle_yearly_bills_coverage(
@@ -1312,7 +1432,7 @@ pub async fn calculate_payday_window(
         &all_user_outgoings,
         payday_date,
         nominal_payday,
-        None,
+        as_of_epoch_end,
     )
     .await;
 
@@ -1335,12 +1455,20 @@ pub async fn calculate_payday_window(
         let target_acc_row = sqlx::query(
             r#"
             SELECT a.name, a.type,
-                   COALESCE((SELECT value FROM balance b WHERE b.account_id = a.id AND (b.archived IS NULL OR b.archived = false) ORDER BY b.timestamp DESC, b.id DESC LIMIT 1), 0.0)::real AS bal
+                   COALESCE((
+                       SELECT value FROM balance b
+                       WHERE b.account_id = a.id
+                         AND (b.archived IS NULL OR b.archived = false)
+                         AND ($2::bigint IS NULL OR (CASE WHEN b.timestamp > 100000000000 THEN b.timestamp / 1000 ELSE b.timestamp END) <= $2)
+                       ORDER BY (CASE WHEN b.timestamp > 100000000000 THEN b.timestamp / 1000 ELSE b.timestamp END) DESC NULLS LAST, b.id DESC
+                       LIMIT 1
+                   ), 0.0)::real AS bal
             FROM account a
             WHERE a.id = $1
             "#,
         )
         .bind(target_acc_id)
+        .bind(as_of_epoch_end)
         .fetch_optional(pool)
         .await?;
 
@@ -1453,7 +1581,14 @@ pub async fn calculate_payday_window(
                     a.id AS account_id,
                     a.name AS account_name,
                     a.type AS account_type,
-                    COALESCE((SELECT value FROM balance b WHERE b.account_id = a.id AND (b.archived IS NULL OR b.archived = false) ORDER BY b.timestamp DESC LIMIT 1), 0.0)::real AS current_bal
+                    COALESCE((
+                        SELECT value FROM balance b
+                        WHERE b.account_id = a.id
+                          AND (b.archived IS NULL OR b.archived = false)
+                          AND ($2::bigint IS NULL OR (CASE WHEN b.timestamp > 100000000000 THEN b.timestamp / 1000 ELSE b.timestamp END) <= $2)
+                        ORDER BY (CASE WHEN b.timestamp > 100000000000 THEN b.timestamp / 1000 ELSE b.timestamp END) DESC NULLS LAST, b.id DESC
+                        LIMIT 1
+                    ), 0.0)::real AS current_bal
                 FROM savings_plan_item i
                 LEFT JOIN account a ON a.id = i.account_id
                 WHERE i.savings_plan_id = $1
@@ -1462,6 +1597,7 @@ pub async fn calculate_payday_window(
                 "#,
             )
             .bind(plan_id)
+            .bind(as_of_epoch_end)
             .fetch_all(pool)
             .await
             .unwrap_or_default();
@@ -1595,18 +1731,7 @@ pub async fn calculate_payday_window(
     let monthly_income: f32 = if living_off_savings_active {
         0.0
     } else {
-        sqlx::query_scalar(
-            r#"
-            SELECT COALESCE(SUM(netvalue), 0.0)::real
-            FROM incoming
-            WHERE (userid = $1 OR user_id = $1)
-              AND (archived IS NULL OR archived = false)
-            "#,
-        )
-        .bind(resolved_uid)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(0.0)
+        income_ctx.incoming_total.to_pounds_f32()
     };
 
     let monthly_savings_budget = (monthly_income * (savings_percentage as f32 / 100.0) * 100.0).round() / 100.0;
@@ -1619,7 +1744,14 @@ pub async fn calculate_payday_window(
     let funding_account_rows = sqlx::query(
         r#"
         SELECT a.id, a.name, a.type,
-               COALESCE((SELECT value FROM balance b WHERE b.account_id = a.id AND (b.archived IS NULL OR b.archived = false) ORDER BY b.timestamp DESC LIMIT 1), 0.0)::real AS bal
+               COALESCE((
+                   SELECT value FROM balance b
+                   WHERE b.account_id = a.id
+                     AND (b.archived IS NULL OR b.archived = false)
+                     AND ($2::bigint IS NULL OR (CASE WHEN b.timestamp > 100000000000 THEN b.timestamp / 1000 ELSE b.timestamp END) <= $2)
+                   ORDER BY (CASE WHEN b.timestamp > 100000000000 THEN b.timestamp / 1000 ELSE b.timestamp END) DESC NULLS LAST, b.id DESC
+                   LIMIT 1
+               ), 0.0)::real AS bal
         FROM account a
         WHERE (a.userid = $1 OR a.user_id = $1)
           AND (a.archived IS NULL OR a.archived = false)
@@ -1627,6 +1759,7 @@ pub async fn calculate_payday_window(
         "#,
     )
     .bind(resolved_uid)
+    .bind(as_of_epoch_end)
     .fetch_all(pool)
     .await
     .unwrap_or_default();
@@ -1706,7 +1839,14 @@ pub async fn calculate_payday_window(
             SELECT COALESCE(SUM(latest_bal), 0.0)::real
             FROM (
                 SELECT a.id,
-                       COALESCE((SELECT value FROM balance b WHERE b.account_id = a.id AND (b.archived IS NULL OR b.archived = false) ORDER BY b.timestamp DESC LIMIT 1), 0.0)::real AS latest_bal
+                       COALESCE((
+                           SELECT value FROM balance b
+                           WHERE b.account_id = a.id
+                             AND (b.archived IS NULL OR b.archived = false)
+                             AND ($2::bigint IS NULL OR (CASE WHEN b.timestamp > 100000000000 THEN b.timestamp / 1000 ELSE b.timestamp END) <= $2)
+                           ORDER BY (CASE WHEN b.timestamp > 100000000000 THEN b.timestamp / 1000 ELSE b.timestamp END) DESC NULLS LAST, b.id DESC
+                           LIMIT 1
+                       ), 0.0)::real AS latest_bal
                 FROM account a
                 WHERE (a.userid = $1 OR a.user_id = $1)
                   AND (a.archived IS NULL OR a.archived = false)
@@ -1716,6 +1856,7 @@ pub async fn calculate_payday_window(
             "#,
         )
         .bind(resolved_uid)
+        .bind(as_of_epoch_end)
         .fetch_one(pool)
         .await
         .unwrap_or(0.0)
@@ -1812,6 +1953,7 @@ pub async fn calculate_payday_window(
 async fn compute_transfers_windows(
     pool: &PgPool,
     resolved_uid: &str,
+    as_of: Option<NaiveDate>,
 ) -> Result<
     (
         bool,
@@ -1822,9 +1964,9 @@ async fn compute_transfers_windows(
     ),
     (StatusCode, String),
 > {
-    let today = Local::now().date_naive();
+    let today = as_of.unwrap_or_else(|| Local::now().date_naive());
     let nominal_payday =
-        crate::savings_only::resolve_effective_nominal_payday(pool, resolved_uid, None)
+        crate::savings_only::resolve_effective_nominal_payday(pool, resolved_uid, as_of)
             .await
             .max(1);
 
@@ -1837,13 +1979,14 @@ async fn compute_transfers_windows(
         next_payday_date,
         "next",
         nominal_payday,
+        as_of,
     )
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let upcoming_window = if let Some(up_date) = upcoming_payday_date {
         Some(
-            calculate_payday_window(pool, resolved_uid, up_date, "upcoming", nominal_payday)
+            calculate_payday_window(pool, resolved_uid, up_date, "upcoming", nominal_payday, as_of)
                 .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
         )
@@ -1852,7 +1995,7 @@ async fn compute_transfers_windows(
     };
 
     let last_window =
-        calculate_payday_window(pool, resolved_uid, last_payday_date, "last", nominal_payday)
+        calculate_payday_window(pool, resolved_uid, last_payday_date, "last", nominal_payday, as_of)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
@@ -1872,9 +2015,11 @@ pub async fn get_transfers_page(
 ) -> Result<Response, (StatusCode, String)> {
     let raw_uid = crate::pot::get_user_id_from_headers_or_default(&headers, query.user_id.as_deref());
     let resolved = resolve_user_id(&state.pool, &raw_uid).await;
+    let (today, is_time_travel) = crate::time_travel::get_effective_date(&headers);
+    let as_of = if is_time_travel { Some(today) } else { None };
 
     let (is_payday_today, nominal_payday, next_window, upcoming_window, last_window) =
-        compute_transfers_windows(&state.pool, &resolved).await?;
+        compute_transfers_windows(&state.pool, &resolved, as_of).await?;
 
     let requested_tab = query.tab.unwrap_or_else(|| "next".to_string());
     let selected_tab = match requested_tab.as_str() {
@@ -1905,9 +2050,11 @@ pub async fn get_transfers_api(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let raw_uid = crate::pot::get_user_id_from_headers_or_default(&headers, query.user_id.as_deref());
     let resolved = resolve_user_id(&state.pool, &raw_uid).await;
+    let (today, is_time_travel) = crate::time_travel::get_effective_date(&headers);
+    let as_of = if is_time_travel { Some(today) } else { None };
 
     let (is_payday_today, nominal_payday, next_window, upcoming_window, last_window) =
-        compute_transfers_windows(&state.pool, &resolved).await?;
+        compute_transfers_windows(&state.pool, &resolved, as_of).await?;
 
     Ok(Json(json!({
         "status": "ok",
@@ -3195,5 +3342,197 @@ mod tests {
         assert_eq!(pot_items[0].destination_account_id, Some(8638));
         assert_eq!(pot_items[0].destination_account_name, "Monzo");
         assert_eq!(pot_items[0].amount, 216.67);
+    }
+
+    #[test]
+    fn test_potless_gruelling_and_unlinked_custom_preset_never_dropped() {
+        use crate::money::Pence;
+
+        // Case A: Pot-less Gruelling (£216.67) with a primary DEBIT account available
+        let mut acc_map_with_debit = std::collections::HashMap::new();
+        acc_map_with_debit.insert(
+            10i64,
+            ("Primary STS".to_string(), "SHORT_TERM_SAVINGS".to_string(), 5000.0f32),
+        );
+        acc_map_with_debit.insert(
+            8638i64,
+            ("Monzo".to_string(), "DEBIT".to_string(), 50.0f32),
+        );
+
+        let gruelling_sections = vec![("Food".to_string(), Pence::from_pence(21_667), None)];
+        let gruelling_json = serialize_plan_sections_json(&gruelling_sections);
+
+        let (pot_items_a, direct_pot_items_a) = build_monthly_pot_allocations(
+            0,
+            216.67,
+            Some(&gruelling_json),
+            (None, None, None, None),
+            (None, None, None, None),
+            &[],
+            Some(10),
+            "Primary STS",
+            &acc_map_with_debit,
+        );
+        assert!(direct_pot_items_a.is_empty());
+        assert_eq!(pot_items_a.len(), 1);
+        assert_eq!(pot_items_a[0].destination_account_id, Some(8638));
+        assert_eq!(pot_items_a[0].destination_account_name, "Monzo");
+        assert_eq!(pot_items_a[0].amount, 216.67);
+
+        // Case B: Pot-less Gruelling (£216.67) with NO DEBIT/CURRENT account at all
+        let mut acc_map_sts_only = std::collections::HashMap::new();
+        acc_map_sts_only.insert(
+            10i64,
+            ("Primary STS".to_string(), "SHORT_TERM_SAVINGS".to_string(), 5000.0f32),
+        );
+
+        let (pot_items_b, direct_pot_items_b) = build_monthly_pot_allocations(
+            0,
+            216.67,
+            Some(&gruelling_json),
+            (None, None, None, None),
+            (None, None, None, None),
+            &[],
+            Some(10),
+            "Primary STS",
+            &acc_map_sts_only,
+        );
+        assert!(pot_items_b.is_empty());
+        assert_eq!(direct_pot_items_b.len(), 1);
+        assert_eq!(direct_pot_items_b[0].account_id, 0);
+        assert_eq!(direct_pot_items_b[0].account_name, "Monthly Pot (Unassigned)");
+        assert_eq!(direct_pot_items_b[0].amount, 216.67);
+
+        // Case C: Unlinked custom preset with sections + remainder and no DEBIT/CURRENT account
+        let custom_sections = vec![
+            ("Food".to_string(), Pence::from_pence(15_000), None),
+            ("Fuel".to_string(), Pence::from_pence(5_000), None),
+        ];
+        let custom_json = serialize_plan_sections_json(&custom_sections);
+        let (pot_items_c, direct_pot_items_c) = build_monthly_pot_allocations(
+            0,
+            250.0,
+            Some(&custom_json),
+            (None, None, None, None),
+            (None, None, None, None),
+            &[],
+            Some(10),
+            "Primary STS",
+            &acc_map_sts_only,
+        );
+        assert!(pot_items_c.is_empty());
+        assert_eq!(direct_pot_items_c.len(), 3);
+        let total_direct: f32 =
+            ((direct_pot_items_c.iter().map(|i| i.amount).sum::<f32>() * 100.0).round()) / 100.0;
+        assert_eq!(total_direct, 250.0);
+    }
+
+    #[test]
+    fn test_living_off_savings_zero_commitments_coverage_and_non_negative_cushion() {
+        // Edge case 1: Living off Savings active with £0.00 commitments
+        let cov_zero_with_bal = evaluate_payday_coverage_and_waterfall(
+            true,
+            0.0,
+            Some(1),
+            "Primary STS",
+            "SHORT_TERM_SAVINGS",
+            3500.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            false,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            vec![],
+        );
+        assert!(!cov_zero_with_bal.income_alone_covers);
+        assert!(cov_zero_with_bal.is_fully_covered);
+        assert!(cov_zero_with_bal.show_coverage_indicator);
+        assert_eq!(cov_zero_with_bal.funding_cushion, 3500.0);
+        assert_eq!(cov_zero_with_bal.coverage_badge_css, "pill-green");
+
+        let cov_zero_empty_sts = evaluate_payday_coverage_and_waterfall(
+            true,
+            0.0,
+            None,
+            "Short-Term Savings Pot",
+            "SHORT_TERM_SAVINGS",
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            false,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            vec![],
+        );
+        assert!(!cov_zero_empty_sts.income_alone_covers);
+        assert!(cov_zero_empty_sts.is_fully_covered);
+        assert_eq!(cov_zero_empty_sts.funding_cushion, 0.0);
+        assert!(!cov_zero_empty_sts.funding_cushion.is_sign_negative());
+
+        // Edge case 2: Rounding tolerance boundary (capacity == 100.00, commitments == 100.005)
+        // must never emit negative cushion (-0.01 or -0.00) on any covered tier.
+        let assert_non_negative_cushion = |cov: PaydayCoverageResult, label: &str| {
+            assert!(cov.is_fully_covered, "{} should be covered", label);
+            assert_eq!(cov.funding_cushion, 0.0, "{} cushion should clamp to 0.0", label);
+            assert!(
+                !cov.funding_cushion.is_sign_negative(),
+                "{} cushion must not be -0.0",
+                label
+            );
+            assert_eq!(format!("{:.2}", cov.funding_cushion), "0.00");
+        };
+
+        // Tier: normal income alone
+        assert_non_negative_cushion(
+            evaluate_payday_coverage_and_waterfall(
+                false, 100.0, Some(1), "Main", "DEBIT", 0.0, 100.005, 100.005,
+                0.0, 0.0, false, 0.0, 0.0, 0.0, 0.0, vec![],
+            ),
+            "income_alone",
+        );
+
+        // Tier: LOS primary STS
+        assert_non_negative_cushion(
+            evaluate_payday_coverage_and_waterfall(
+                true, 0.0, Some(1), "Primary STS", "SHORT_TERM_SAVINGS", 100.0, 100.005, 100.005,
+                0.0, 0.0, false, 0.0, 0.0, 0.0, 0.0, vec![],
+            ),
+            "los_primary_sts",
+        );
+
+        // Tier: capacity_savings
+        assert_non_negative_cushion(
+            evaluate_payday_coverage_and_waterfall(
+                true, 0.0, Some(1), "Primary STS", "SHORT_TERM_SAVINGS", 50.0, 100.005, 100.005,
+                0.0, 0.0, false, 0.0, 50.0, 0.0, 0.0, vec![],
+            ),
+            "capacity_savings",
+        );
+
+        // Tier: capacity_debit
+        assert_non_negative_cushion(
+            evaluate_payday_coverage_and_waterfall(
+                true, 0.0, Some(1), "Primary STS", "SHORT_TERM_SAVINGS", 40.0, 100.005, 100.005,
+                0.0, 0.0, false, 0.0, 10.0, 50.0, 0.0, vec![],
+            ),
+            "capacity_debit",
+        );
+
+        // Tier: capacity_credit
+        assert_non_negative_cushion(
+            evaluate_payday_coverage_and_waterfall(
+                true, 0.0, Some(1), "Primary STS", "SHORT_TERM_SAVINGS", 20.0, 100.005, 100.005,
+                0.0, 0.0, false, 0.0, 10.0, 20.0, 50.0, vec![],
+            ),
+            "capacity_credit",
+        );
     }
 }

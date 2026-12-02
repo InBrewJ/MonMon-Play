@@ -72,12 +72,16 @@ async function fetchHtml(path, cookieHeader) {
  * @returns {Promise<{ status: number, location: string | null }>}
  */
 async function postFormManual(path, cookieHeader, params) {
+  /** @type {Record<string, string>} */
+  const headers = {
+    'Content-Type': 'application/x-www-form-urlencoded',
+  };
+  if (cookieHeader) {
+    headers.Cookie = cookieHeader;
+  }
   const res = await fetch(`${BASE_URL}${path}`, {
     method: 'POST',
-    headers: {
-      Cookie: cookieHeader,
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
+    headers,
     body: params.toString(),
     redirect: 'manual',
   });
@@ -148,6 +152,11 @@ describe('Savings Only & Living Off Savings Contract Tests (Real PostgreSQL + mo
     const plan = await fetchJson(`/api/savings-plan?userId=${encodeURIComponent(DEMO_USER)}`, cookieHeader);
     initialSavingsPlanId = plan.id;
     initialSavingsPercentage = plan.savingsPercentage;
+    assert.ok(
+      initialSavingsPlanId !== null && initialSavingsPlanId !== undefined,
+      'Expected initialSavingsPlanId to be non-null so the 15% Savings Plan check cannot silently skip'
+    );
+    assert.equal(typeof initialSavingsPercentage, 'number', 'Expected numeric initialSavingsPercentage');
   });
 
   after(async () => {
@@ -169,20 +178,45 @@ describe('Savings Only & Living Off Savings Contract Tests (Real PostgreSQL + mo
     }
   });
 
-  it('enforces auth guards and returns clean unauthenticated status defaults', async () => {
-    const pageRes = await fetch(`${BASE_URL}/savingsOnly`, { redirect: 'manual' });
-    const pageLocation = pageRes.headers.get('location') || '';
-    await drainBody(pageRes);
-    assert.ok([302, 303, 307].includes(pageRes.status), `Expected auth redirect for /savingsOnly, got ${pageRes.status}`);
-    assert.match(pageLocation, /\/login/);
+  it('enforces auth guards and returns clean unauthenticated status defaults (even with ?userId=demo)', async () => {
+    for (const path of ['/savingsOnly', `/savingsOnly?userId=${encodeURIComponent(DEMO_USER)}`]) {
+      const pageRes = await fetch(`${BASE_URL}${path}`, { redirect: 'manual' });
+      const pageLocation = pageRes.headers.get('location') || '';
+      await drainBody(pageRes);
+      assert.ok([302, 303, 307].includes(pageRes.status), `Expected auth redirect for ${path}, got ${pageRes.status}`);
+      assert.match(pageLocation, /\/login/);
+    }
 
-    const apiRes = await fetch(`${BASE_URL}/api/savingsOnly`);
-    await drainBody(apiRes);
-    assert.equal(apiRes.status, 401);
+    for (const path of ['/api/savingsOnly', `/api/savingsOnly?userId=${encodeURIComponent(DEMO_USER)}`]) {
+      const apiRes = await fetch(`${BASE_URL}${path}`);
+      await drainBody(apiRes);
+      assert.equal(apiRes.status, 401, `Expected 401 for unauthenticated ${path}`);
+    }
 
-    const statusJson = await fetchJson('/api/savingsOnly/status');
-    assert.equal(statusJson.authenticated, false);
-    assert.equal(statusJson.enabled, false);
+    for (const path of ['/api/savingsOnly/status', `/api/savingsOnly/status?userId=${encodeURIComponent(DEMO_USER)}`]) {
+      const statusJson = await fetchJson(path);
+      assert.equal(statusJson.authenticated, false);
+      assert.equal(statusJson.enabled, false);
+      assert.equal(statusJson.potPence, 0);
+      assert.equal(statusJson.monthlyBurnPence, 0);
+    }
+
+    // Unauthenticated POST /settings/livingOffSavings must redirect to login and never mutate demo
+    const unauthPost = await postLivingOffSavings('', {
+      enabled: true,
+      payday: 15,
+      planKey: 'gruelling',
+    });
+    assert.ok(
+      [302, 303, 307].includes(unauthPost.status),
+      `Expected auth redirect for unauthenticated POST /settings/livingOffSavings, got ${unauthPost.status}`
+    );
+    assert.match(unauthPost.location || '', /\/login/);
+
+    const statusAfterUnauthPost = await fetchJson('/api/savingsOnly/status', cookieHeader);
+    assert.equal(statusAfterUnauthPost.enabled, false, 'Unauthenticated POST must not mutate demo');
+    assert.equal(statusAfterUnauthPost.potPence, 0);
+    assert.equal(statusAfterUnauthPost.monthlyBurnPence, 0);
   });
 
   it('GET /savingsOnly renders Savings Only with SHORT_TERM_SAVINGS pot and excludes LONG_TERM_SAVINGS', async () => {
@@ -228,10 +262,12 @@ describe('Savings Only & Living Off Savings Contract Tests (Real PostgreSQL + mo
     assert.equal(gruelling.total, 216.67);
   });
 
-  it('GET /api/savingsOnly/status initially returns enabled: false', async () => {
+  it('GET /api/savingsOnly/status initially returns enabled: false with zero burn/pot', async () => {
     const status = await fetchJson('/api/savingsOnly/status', cookieHeader);
     assert.equal(status.authenticated, true);
     assert.equal(status.enabled, false);
+    assert.equal(status.potPence, 0);
+    assert.equal(status.monthlyBurnPence, 0);
   });
 
   it('activates Living off Savings via POST /settings/livingOffSavings, updates all domain endpoints non-destructively, and restores cleanly on deactivation', async () => {
@@ -239,21 +275,20 @@ describe('Savings Only & Living Off Savings Contract Tests (Real PostgreSQL + mo
     assert.equal(baselineSpog.livingOffSavingsActive, false);
 
     // Temporarily set a non-zero savings percentage (15%) so we verify Savings Plan pauses at 0% and restores cleanly
-    if (initialSavingsPlanId !== null) {
-      const pctRes = await postFormManual(
-        '/savingsPlan/updatePercentage',
-        cookieHeader,
-        new URLSearchParams({
-          planId: String(initialSavingsPlanId),
-          savingsPercentage: '15',
-        })
-      );
-      assert.ok([302, 303, 307].includes(pctRes.status), `Expected redirect updating savings percentage, got ${pctRes.status}`);
+    assert.ok(initialSavingsPlanId !== null, 'initialSavingsPlanId must be populated');
+    const pctRes = await postFormManual(
+      '/savingsPlan/updatePercentage',
+      cookieHeader,
+      new URLSearchParams({
+        planId: String(initialSavingsPlanId),
+        savingsPercentage: '15',
+      })
+    );
+    assert.ok([302, 303, 307].includes(pctRes.status), `Expected redirect updating savings percentage, got ${pctRes.status}`);
 
-      const preActivePlan = await fetchJson(`/api/savings-plan?userId=${encodeURIComponent(DEMO_USER)}`, cookieHeader);
-      assert.equal(preActivePlan.savingsPercentage, 15);
-      assert.ok(preActivePlan.targetAmount > 0, 'Pre-activation targetAmount should be > 0 at 15%');
-    }
+    const preActivePlan = await fetchJson(`/api/savings-plan?userId=${encodeURIComponent(DEMO_USER)}`, cookieHeader);
+    assert.equal(preActivePlan.savingsPercentage, 15);
+    assert.ok(preActivePlan.targetAmount > 0, 'Pre-activation targetAmount should be > 0 at 15%');
 
     // 1. Activate Living off Savings mode: payday=10, plan=gruelling
     const activateRes = await postLivingOffSavings(cookieHeader, {
@@ -280,6 +315,42 @@ describe('Savings Only & Living Off Savings Contract Tests (Real PostgreSQL + mo
     assert.equal(statusAfter.potPence, 350000);
     assert.ok(statusAfter.monthlyBurnPence > 21667, 'monthlyBurnPence must include Gruelling + outgoings');
     assert.equal(statusAfter.status, 'ok');
+
+    // 2b. Verify unauthenticated ?userId=demo & authenticated cross-user ?userId=other cannot bypass auth or leak/mutate demo while active
+    const unauthActivePage = await fetch(`${BASE_URL}/savingsOnly?userId=${encodeURIComponent(DEMO_USER)}`, { redirect: 'manual' });
+    await drainBody(unauthActivePage);
+    assert.ok([302, 303, 307].includes(unauthActivePage.status));
+    assert.match(unauthActivePage.headers.get('location') || '', /\/login/);
+
+    const unauthActiveApi = await fetch(`${BASE_URL}/api/savingsOnly?userId=${encodeURIComponent(DEMO_USER)}`);
+    await drainBody(unauthActiveApi);
+    assert.equal(unauthActiveApi.status, 401);
+
+    const unauthActiveStatus = await fetchJson(`/api/savingsOnly/status?userId=${encodeURIComponent(DEMO_USER)}`);
+    assert.equal(unauthActiveStatus.authenticated, false);
+    assert.equal(unauthActiveStatus.enabled, false);
+    assert.equal(unauthActiveStatus.potPence, 0);
+    assert.equal(unauthActiveStatus.monthlyBurnPence, 0);
+
+    const unauthDisablePost = await postLivingOffSavings('', {
+      enabled: false,
+      payday: 1,
+      planKey: 'active_pot',
+    });
+    assert.ok([302, 303, 307].includes(unauthDisablePost.status));
+    assert.match(unauthDisablePost.location || '', /\/login/);
+
+    const statusStillActive = await fetchJson('/api/savingsOnly/status', cookieHeader);
+    assert.equal(statusStillActive.enabled, true, 'Unauthenticated POST must not disable active demo state');
+    assert.equal(statusStillActive.payday, 10);
+
+    const crossUserStatus = await fetchJson('/api/savingsOnly/status?userId=attacker_other_user', cookieHeader);
+    assert.equal(crossUserStatus.userId, statusAfter.userId, 'Authenticated session must ignore ?userId= query override');
+    assert.equal(crossUserStatus.enabled, true);
+    assert.equal(crossUserStatus.payday, 10);
+
+    const crossUserApi = await fetchJson('/api/savingsOnly?userId=attacker_other_user', cookieHeader);
+    assert.equal(crossUserApi.userId, statusAfter.userId, 'Authenticated /api/savingsOnly must ignore ?userId= query override');
 
     // 3. Verify /api/spog/metrics after activation
     const spogAfter = await fetchJson(`/api/spog/metrics?userId=${encodeURIComponent(DEMO_USER)}`, cookieHeader);
@@ -318,6 +389,8 @@ describe('Savings Only & Living Off Savings Contract Tests (Real PostgreSQL + mo
     const ttCookies = `${cookieHeader}; monmon_time_travel=2026-11-01`;
     const ttStatus = await fetchJson('/api/savingsOnly/status', ttCookies);
     assert.equal(ttStatus.enabled, false, 'Time Travel must suppress Living off Savings status');
+    assert.equal(ttStatus.potPence, 0);
+    assert.equal(ttStatus.monthlyBurnPence, 0);
 
     const ttSpog = await fetchJson(`/api/spog/metrics?userId=${encodeURIComponent(DEMO_USER)}`, ttCookies);
     assert.equal(ttSpog.livingOffSavingsActive, false, 'Time Travel SPOG must never enter Living off Savings mode');
@@ -333,6 +406,8 @@ describe('Savings Only & Living Off Savings Contract Tests (Real PostgreSQL + mo
 
     const statusRestored = await fetchJson('/api/savingsOnly/status', cookieHeader);
     assert.equal(statusRestored.enabled, false);
+    assert.equal(statusRestored.potPence, 0);
+    assert.equal(statusRestored.monthlyBurnPence, 0);
 
     const spogRestored = await fetchJson(`/api/spog/metrics?userId=${encodeURIComponent(DEMO_USER)}`, cookieHeader);
     assert.equal(spogRestored.livingOffSavingsActive, false);
