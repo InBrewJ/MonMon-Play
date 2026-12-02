@@ -34,6 +34,8 @@ const JS_PRECACHE_NAMES = [
   'balances-chart',
   'erratic-balances',
   'savingsPlan',
+  'savings-only',
+  'savings-only-banner',
   'monthly-pot',
   'transfers',
   'dig',
