@@ -9,6 +9,58 @@
 {% include "nav_header.html" %}
 
     <main class="w3-content" style="max-width: 1200px; padding: 0 1rem 3rem 1rem;">
+        {% if let Some(banner) = living_off_savings_banner %}
+        <div id="incomings-savings-drawdown-card"
+             class="w3-card w3-padding w3-round"
+             style="margin-bottom: 1.25rem; border-radius: 8px; border: 1px solid rgba(245, 158, 11, 0.45); border-left: 5px solid #f59e0b; background: linear-gradient(135deg, rgba(245, 158, 11, 0.1) 0%, rgba(99, 102, 241, 0.08) 100%); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 10px; margin-bottom: 0.75rem;">
+                <div>
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <span style="font-weight: 800; font-size: 0.95rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-main);">
+                            <i class="fas fa-piggy-bank" style="color: #f59e0b; margin-right: 6px;"></i>Active Monthly Funding: Savings Drawdown
+                        </span>
+                        <span class="badge-pill" style="background: rgba(245, 158, 11, 0.18); color: #d97706; border: 1px solid rgba(245, 158, 11, 0.4); font-size: 0.72rem; font-weight: 800;">
+                            LIVING OFF SAVINGS
+                        </span>
+                    </div>
+                    <div style="font-size: 1.55rem; font-weight: 900; color: var(--text-main); margin-top: 4px;">
+                        £{{ banner.monthly_drawdown }} <span style="font-size: 0.85rem; font-weight: 600; color: var(--text-muted);">/ month</span>
+                    </div>
+                </div>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <a href="/savingsOnly" class="w3-button w3-round w3-small" style="background: var(--primary); color: #fff; font-weight: 700; text-decoration: none;">
+                        <i class="fas fa-hourglass-half"></i> View Runway
+                    </a>
+                    <a href="/settings#living-off-savings" class="w3-button w3-round w3-small" style="background: var(--card-bg); border: 1px solid var(--border-color); color: var(--text-main); font-weight: 700; text-decoration: none;">
+                        <i class="fas fa-sliders-h"></i> Settings
+                    </a>
+                </div>
+            </div>
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0.65rem; margin-bottom: 0.75rem;">
+                <div style="background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 8px 10px;">
+                    <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Spending Plan ({{ banner.plan_name }})</div>
+                    <div style="font-size: 1rem; font-weight: 700; color: var(--text-main); margin-top: 2px;">£{{ banner.spending_plan_total }}</div>
+                </div>
+                <div style="background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 8px 10px;">
+                    <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Recurring Outgoings</div>
+                    <div style="font-size: 1rem; font-weight: 700; color: var(--text-main); margin-top: 2px;">£{{ banner.outgoings_total }}</div>
+                </div>
+                <div style="background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 8px 10px;">
+                    <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Yearly Bills Reserve</div>
+                    <div style="font-size: 1rem; font-weight: 700; color: var(--text-main); margin-top: 2px;">£{{ banner.yearly_bills_reserve }}</div>
+                </div>
+                <div style="background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 8px 10px;">
+                    <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Drawdown Payday</div>
+                    <div style="font-size: 0.95rem; font-weight: 700; color: var(--text-main); margin-top: 2px;">Day {{ banner.nominal_payday }} <span style="font-size: 0.75rem; font-weight: 500; color: var(--text-muted);">({{ banner.anchored_payday_label }})</span></div>
+                </div>
+            </div>
+            <div style="font-size: 0.82rem; color: var(--text-muted); line-height: 1.45;">
+                <i class="fas fa-pause-circle" style="color: #d97706; margin-right: 4px;"></i>
+                Salary &amp; regular incoming records below remain saved intact and are currently <strong>Paused</strong> while Living off Savings mode is active.
+            </div>
+        </div>
+        {% endif %}
+
         <div class="w3-card w3-padding w3-round" style="box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1); border-radius: 8px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 8px;">
                 <div style="font-weight: 700; font-size: 1rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted);">
@@ -37,8 +89,8 @@
                             <tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 2rem;">No incomings configured. Click <b>+ Add Incoming</b> above.</td></tr>
                         {% else %}
                             {% for inc in incomings %}
-                                <tr id="incoming-{{ inc.id }}">
-                                    <td><b>{{ inc.name }}</b></td>
+                                <tr id="incoming-{{ inc.id }}"{% if living_off_savings_banner.is_some() %} class="incoming-row-paused" style="opacity: 0.6;"{% endif %}>
+                                    <td><b>{{ inc.name }}</b>{% if living_off_savings_banner.is_some() %} <span class="badge-pill incoming-paused-badge" style="background: rgba(245, 158, 11, 0.16); color: #d97706; border: 1px solid rgba(245, 158, 11, 0.35); padding: 1px 7px; border-radius: 4px; font-size: 0.72rem; font-weight: 700; margin-left: 6px;">Paused</span>{% endif %}</td>
                                     <td>
                                         {% if let Some(acc) = inc.account_name %}
                                             <span class="badge-pill" style="background: var(--card-bg-subtle); color: var(--primary); font-weight: 600; padding: 2px 8px; border-radius: 4px; font-size: 0.8rem; border: 1px solid var(--border-color);">
@@ -83,9 +135,9 @@
             <!-- Mobile View -->
             <div class="mobile-cards-view" style="display: none;">
                 {% for inc in incomings %}
-                    <div class="item-card" id="card-incoming-{{ inc.id }}" style="background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 8px; padding: 12px; margin-bottom: 10px;">
+                    <div class="item-card{% if living_off_savings_banner.is_some() %} incoming-card-paused{% endif %}" id="card-incoming-{{ inc.id }}" style="background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 8px; padding: 12px; margin-bottom: 10px;{% if living_off_savings_banner.is_some() %} opacity: 0.65;{% endif %}">
                         <div class="item-card-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                            <div class="item-card-title" style="font-weight: 700; color: var(--text-main);">{{ inc.name }}</div>
+                            <div class="item-card-title" style="font-weight: 700; color: var(--text-main);">{{ inc.name }}{% if living_off_savings_banner.is_some() %} <span class="badge-pill incoming-paused-badge" style="background: rgba(245, 158, 11, 0.16); color: #d97706; border: 1px solid rgba(245, 158, 11, 0.35); padding: 1px 7px; border-radius: 4px; font-size: 0.7rem; font-weight: 700; margin-left: 6px;">Paused</span>{% endif %}</div>
                             <div style="text-align: right;">
                                 <span class="badge-pill" style="{% if inc.is_adjusted %}background: var(--danger-light); color: var(--danger); border: 1px solid rgba(248, 113, 113, 0.3);{% else %}background: rgba(16, 185, 129, 0.15); color: var(--success); border: 1px solid rgba(16, 185, 129, 0.3);{% endif %} padding:2px 8px; border-radius:4px; font-size:0.75rem;">
                                     {% if inc.is_adjusted %}

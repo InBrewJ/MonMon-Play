@@ -2699,6 +2699,7 @@ mod tests {
             max_surplus,
             items: vec![],
             previous_plans: vec![],
+            living_off_savings_active: false,
         };
 
         let snapped_pct = plan.snap_percent_for_budget(pot_budget);

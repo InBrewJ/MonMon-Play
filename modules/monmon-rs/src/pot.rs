@@ -459,6 +459,7 @@ pub async fn get_monthly_pot_page(
         is_payday_today: false,
         payday_transfers_count: 0,
         payday_transfers_total: crate::money::Pence::ZERO,
+        living_off_savings_active: false,
     });
     let surplus_pence = spog_metrics.surplus;
 

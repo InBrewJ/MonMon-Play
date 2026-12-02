@@ -217,6 +217,17 @@ pub struct IncomingViewDto {
     pub account_name: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LivingOffSavingsIncomingBannerDto {
+    pub monthly_drawdown: crate::money::Pence,
+    pub spending_plan_total: crate::money::Pence,
+    pub outgoings_total: crate::money::Pence,
+    pub yearly_bills_reserve: crate::money::Pence,
+    pub nominal_payday: i32,
+    pub anchored_payday_label: String,
+    pub plan_name: String,
+}
+
 #[derive(Template)]
 #[template(path = "incomings.html")]
 pub struct IncomingsTemplate {
@@ -224,6 +235,7 @@ pub struct IncomingsTemplate {
     pub accounts: Vec<Account>,
     pub editing: bool,
     pub editing_incoming: Option<Incoming>,
+    pub living_off_savings_banner: Option<LivingOffSavingsIncomingBannerDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1025,6 +1037,60 @@ pub async fn post_outgoing_form(
     Ok(Redirect::to(&outgoings_redirect_url(form.return_tab.as_deref())))
 }
 
+fn build_incoming_view_dtos(incomings: &[Incoming], today: chrono::NaiveDate) -> Vec<IncomingViewDto> {
+    incomings
+        .iter()
+        .map(|i| {
+            let is_payday = i.payday.unwrap_or(false);
+            let effective_day =
+                crate::anchoring::get_effective_incoming_day(i.incoming_month_day, is_payday, today);
+            let is_adjusted =
+                crate::anchoring::is_incoming_adjusted(i.incoming_month_day, is_payday, today);
+            IncomingViewDto {
+                id: i.id,
+                name: i.name.clone(),
+                net_value: i.net_value,
+                gross_value: i.gross_value,
+                incoming_month_day: i.incoming_month_day,
+                effective_day,
+                is_adjusted,
+                payday: i.payday,
+                incoming_type: i.incoming_type.clone(),
+                user_id: i.user_id.clone(),
+                account_id: i.account_id,
+                account_name: i.account_name.clone(),
+            }
+        })
+        .collect()
+}
+
+pub fn build_living_off_savings_incoming_banner(
+    ctx: &crate::savings_only::EffectiveIncomeContext,
+    today: chrono::NaiveDate,
+) -> Option<LivingOffSavingsIncomingBannerDto> {
+    if !ctx.is_living_off_savings {
+        return None;
+    }
+    let anchored_payday_label =
+        crate::anchoring::find_next_payday_date(today, ctx.nominal_payday)
+            .format("%-d %b %Y")
+            .to_string();
+    let plan_name = ctx
+        .selected_plan
+        .as_ref()
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "Active Monthly Pot".to_string());
+    Some(LivingOffSavingsIncomingBannerDto {
+        monthly_drawdown: ctx.incoming_total,
+        spending_plan_total: ctx.spending_plan_total,
+        outgoings_total: ctx.recurring_outgoings,
+        yearly_bills_reserve: ctx.yearly_bills_reserve,
+        nominal_payday: ctx.nominal_payday,
+        anchored_payday_label,
+        plan_name,
+    })
+}
+
 pub async fn get_incomings_page(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1042,32 +1108,17 @@ pub async fn get_incomings_page(
     let accounts = db::list_accounts_as_of(&state.pool, &user_id, as_of)
         .await
         .unwrap_or_default();
-
-    let incoming_dtos: Vec<IncomingViewDto> = incomings.iter().map(|i| {
-        let is_payday = i.payday.unwrap_or(false);
-        let effective_day = crate::anchoring::get_effective_incoming_day(i.incoming_month_day, is_payday, today);
-        let is_adjusted = crate::anchoring::is_incoming_adjusted(i.incoming_month_day, is_payday, today);
-        IncomingViewDto {
-            id: i.id,
-            name: i.name.clone(),
-            net_value: i.net_value,
-            gross_value: i.gross_value,
-            incoming_month_day: i.incoming_month_day,
-            effective_day,
-            is_adjusted,
-            payday: i.payday,
-            incoming_type: i.incoming_type.clone(),
-            user_id: i.user_id.clone(),
-            account_id: i.account_id,
-            account_name: i.account_name.clone(),
-        }
-    }).collect();
+    let income_ctx =
+        crate::savings_only::resolve_effective_income_context(&state.pool, &user_id, as_of)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let tmpl = IncomingsTemplate {
-        incomings: incoming_dtos,
+        incomings: build_incoming_view_dtos(&incomings, today),
         accounts,
         editing: false,
         editing_incoming: None,
+        living_off_savings_banner: build_living_off_savings_incoming_banner(&income_ctx, today),
     };
     tmpl.render()
         .map(|html| Html(html).into_response())
@@ -1092,34 +1143,19 @@ pub async fn get_edit_incoming_page(
     let accounts = db::list_accounts_as_of(&state.pool, &user_id, as_of)
         .await
         .unwrap_or_default();
+    let income_ctx =
+        crate::savings_only::resolve_effective_income_context(&state.pool, &user_id, as_of)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let editing_incoming = incomings.iter().find(|i| i.id == id).cloned();
     let editing = editing_incoming.is_some();
 
-    let incoming_dtos: Vec<IncomingViewDto> = incomings.iter().map(|i| {
-        let is_payday = i.payday.unwrap_or(false);
-        let effective_day = crate::anchoring::get_effective_incoming_day(i.incoming_month_day, is_payday, today);
-        let is_adjusted = crate::anchoring::is_incoming_adjusted(i.incoming_month_day, is_payday, today);
-        IncomingViewDto {
-            id: i.id,
-            name: i.name.clone(),
-            net_value: i.net_value,
-            gross_value: i.gross_value,
-            incoming_month_day: i.incoming_month_day,
-            effective_day,
-            is_adjusted,
-            payday: i.payday,
-            incoming_type: i.incoming_type.clone(),
-            user_id: i.user_id.clone(),
-            account_id: i.account_id,
-            account_name: i.account_name.clone(),
-        }
-    }).collect();
-
     let tmpl = IncomingsTemplate {
-        incomings: incoming_dtos,
+        incomings: build_incoming_view_dtos(&incomings, today),
         accounts,
         editing,
         editing_incoming,
+        living_off_savings_banner: build_living_off_savings_incoming_banner(&income_ctx, today),
     };
     tmpl.render()
         .map(|html| Html(html).into_response())
@@ -1950,5 +1986,91 @@ mod tests {
                 ("SHORT_TERM_SAVINGS", "Zebra Savings"),
             ]
         );
+    }
+
+    #[test]
+    fn test_incomings_template_renders_savings_drawdown_banner_and_paused_badges() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let plan = crate::savings_only::SpendingPlanOptionDto {
+            key: "gruelling".to_string(),
+            name: "Gruelling".to_string(),
+            total: crate::money::Pence::from_pence(21667),
+            sections: vec![("Food".to_string(), crate::money::Pence::from_pence(21667), None)],
+            source: "builtin".to_string(),
+        };
+        let active_ctx = crate::savings_only::EffectiveIncomeContext {
+            is_living_off_savings: true,
+            savings_plan_paused: true,
+            nominal_payday: 25,
+            incoming_total: crate::money::Pence::from_pounds_f64(1566.67),
+            recurring_outgoings: crate::money::Pence::from_pounds_f64(1200.00),
+            yearly_bills_reserve: crate::money::Pence::from_pounds_f64(150.00),
+            spending_plan_total: crate::money::Pence::from_pence(21667),
+            selected_plan: Some(plan),
+            short_term_savings_pot: crate::money::Pence::from_pounds_f64(10000.00),
+            runway: crate::savings_only::compute_runway_projection(
+                crate::money::Pence::from_pounds_f64(10000.00),
+                crate::money::Pence::from_pounds_f64(1566.67),
+                today,
+            ),
+            settings: crate::savings_only::LivingOffSavingsSettings {
+                enabled: true,
+                payday: 25,
+                plan_key: "gruelling".to_string(),
+            },
+        };
+        let mut inactive_ctx = active_ctx.clone();
+        inactive_ctx.is_living_off_savings = false;
+
+        assert!(build_living_off_savings_incoming_banner(&inactive_ctx, today).is_none());
+        let banner = build_living_off_savings_incoming_banner(&active_ctx, today)
+            .expect("banner should be built when active");
+        assert_eq!(banner.plan_name, "Gruelling");
+        assert_eq!(banner.monthly_drawdown, crate::money::Pence::from_pounds_f64(1566.67));
+
+        let incoming_dto = IncomingViewDto {
+            id: 11,
+            name: "Main Salary".to_string(),
+            net_value: 2800.0,
+            gross_value: Some(3600.0),
+            incoming_month_day: 25,
+            effective_day: 24,
+            is_adjusted: true,
+            payday: Some(true),
+            incoming_type: Some("SALARY".to_string()),
+            user_id: "u1".to_string(),
+            account_id: Some(1),
+            account_name: Some("Current".to_string()),
+        };
+
+        let active_html = IncomingsTemplate {
+            incomings: vec![incoming_dto.clone()],
+            accounts: vec![],
+            editing: false,
+            editing_incoming: None,
+            living_off_savings_banner: Some(banner),
+        }
+        .render()
+        .expect("active incomings template renders");
+        assert!(active_html.contains("id=\"incomings-savings-drawdown-card\""));
+        assert!(active_html.contains("£1566.67"));
+        assert!(active_html.contains("Gruelling"));
+        assert!(active_html.contains("incoming-row-paused"));
+        assert!(active_html.contains("incoming-card-paused"));
+        assert!(active_html.contains(">Paused<"));
+
+        let normal_html = IncomingsTemplate {
+            incomings: vec![incoming_dto],
+            accounts: vec![],
+            editing: false,
+            editing_incoming: None,
+            living_off_savings_banner: None,
+        }
+        .render()
+        .expect("normal incomings template renders");
+        assert!(!normal_html.contains("incomings-savings-drawdown-card"));
+        assert!(!normal_html.contains("incoming-row-paused"));
+        assert!(!normal_html.contains("incoming-card-paused"));
+        assert!(!normal_html.contains("Paused"));
     }
 }

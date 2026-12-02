@@ -1036,6 +1036,7 @@ mod tests {
             is_payday_today: false,
             payday_transfers_count: 0,
             payday_transfers_total: Pence::ZERO,
+            living_off_savings_active: false,
         };
 
         let prompt = build_spog_context_prompt(&metrics);

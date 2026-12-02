@@ -103,6 +103,8 @@ pub struct SpogMetrics {
     pub is_payday_today: bool,
     pub payday_transfers_count: usize,
     pub payday_transfers_total: Pence,
+    #[serde(default)]
+    pub living_off_savings_active: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -255,8 +257,7 @@ pub fn compute_spog_spent_this_month(
     spent_this_month.max(Pence::ZERO)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_spog_spending_sections(
+fn parse_pot_section_defs(
     sp_sections_json: Option<&str>,
     sp_food: Option<f32>,
     sp_fuel: Option<f32>,
@@ -264,13 +265,7 @@ fn build_spog_spending_sections(
     food_account_id: Option<i64>,
     fuel_account_id: Option<i64>,
     transport_account_id: Option<i64>,
-    all_account_statuses: &[SpogAccountStatusDto],
-    balance_map: &std::collections::HashMap<i64, Vec<(i64, f32)>>,
-    cycle_start_sec: i64,
-    now_sec: i64,
-    days_left: i32,
-    days_between_paydays: i32,
-) -> Vec<SpogSpendingSectionDto> {
+) -> Vec<(String, Pence, Option<i64>)> {
     let mut section_defs = crate::pot::parse_sections_json(sp_sections_json);
     if section_defs.is_empty() {
         if let Some(f) = sp_food {
@@ -293,12 +288,24 @@ fn build_spog_spending_sections(
             }
         }
     }
+    section_defs
+}
 
+#[allow(clippy::too_many_arguments)]
+fn build_spog_spending_sections_from_defs(
+    section_defs: &[(String, Pence, Option<i64>)],
+    all_account_statuses: &[SpogAccountStatusDto],
+    balance_map: &std::collections::HashMap<i64, Vec<(i64, f32)>>,
+    cycle_start_sec: i64,
+    now_sec: i64,
+    days_left: i32,
+    days_between_paydays: i32,
+) -> Vec<SpogSpendingSectionDto> {
     let fraction = (days_left as f64 / days_between_paydays.max(1) as f64).clamp(0.0, 1.0);
 
     // Count how many spending plan categories share each linked account.
     let mut account_counts: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
-    for (_, _, account_id) in &section_defs {
+    for (_, _, account_id) in section_defs {
         if let Some(aid) = account_id {
             *account_counts.entry(*aid).or_insert(0) += 1;
         }
@@ -388,6 +395,100 @@ fn build_spog_spending_sections(
     }
 
     result
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))]
+fn build_spog_spending_sections(
+    sp_sections_json: Option<&str>,
+    sp_food: Option<f32>,
+    sp_fuel: Option<f32>,
+    sp_trans: Option<f32>,
+    food_account_id: Option<i64>,
+    fuel_account_id: Option<i64>,
+    transport_account_id: Option<i64>,
+    all_account_statuses: &[SpogAccountStatusDto],
+    balance_map: &std::collections::HashMap<i64, Vec<(i64, f32)>>,
+    cycle_start_sec: i64,
+    now_sec: i64,
+    days_left: i32,
+    days_between_paydays: i32,
+) -> Vec<SpogSpendingSectionDto> {
+    let section_defs = parse_pot_section_defs(
+        sp_sections_json,
+        sp_food,
+        sp_fuel,
+        sp_trans,
+        food_account_id,
+        fuel_account_id,
+        transport_account_id,
+    );
+    build_spog_spending_sections_from_defs(
+        &section_defs,
+        all_account_statuses,
+        balance_map,
+        cycle_start_sec,
+        now_sec,
+        days_left,
+        days_between_paydays,
+    )
+}
+
+/// Assembles `SpogSpendingPlanDto` from category `(heading, amount, account_id)` definitions.
+#[allow(clippy::too_many_arguments)]
+fn assemble_spog_spending_plan(
+    name: String,
+    section_defs: &[(String, Pence, Option<i64>)],
+    all_account_statuses: &[SpogAccountStatusDto],
+    balance_map: &std::collections::HashMap<i64, Vec<(i64, f32)>>,
+    cycle_start_sec: i64,
+    now_sec: i64,
+    days_left: i32,
+    days_between_paydays: i32,
+    surplus: Pence,
+    spent_this_month: Pence,
+    pot_balance: Pence,
+) -> SpogSpendingPlanDto {
+    let sections = build_spog_spending_sections_from_defs(
+        section_defs,
+        all_account_statuses,
+        balance_map,
+        cycle_start_sec,
+        now_sec,
+        days_left,
+        days_between_paydays,
+    );
+
+    let planned_sections_total: Pence = sections.iter().map(|s| s.planned_amount).sum();
+    let allowance_comparison =
+        crate::pot::compare_to_allowance(planned_sections_total, surplus);
+    let remaining_essentials: Pence = sections.iter().map(|s| s.remaining).sum();
+    let remaining_allowance = (surplus - spent_this_month).max(Pence::ZERO);
+    let adjusted_fun = remaining_allowance - remaining_essentials;
+    let is_deficit = adjusted_fun.is_negative();
+    let absolute_deficit = adjusted_fun.abs();
+    let fun_left_per_day = if is_deficit || days_left <= 0 {
+        Pence::ZERO
+    } else {
+        adjusted_fun.checked_div_days(days_left as i64)
+    };
+
+    SpogSpendingPlanDto {
+        name,
+        max_monthly_allowance: surplus,
+        spent_this_month,
+        remaining_allowance,
+        sections,
+        planned_sections_total,
+        allowance_comparison,
+        remaining_essentials,
+        adjusted_fun,
+        is_deficit,
+        absolute_deficit,
+        fun_left_per_day,
+        days_until_next_payday: days_left,
+        actual_monthly_pot_balance: pot_balance,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -566,14 +667,11 @@ pub async fn calculate_spog_as_of(
     let today = as_of.unwrap_or_else(|| Local::now().date_naive());
     let as_of_epoch_end = as_of.map(|d| d.and_hms_opt(23, 59, 59).unwrap().and_utc().timestamp());
 
-    // 2. Incomings
-    let incomings = crate::db::list_incomings_as_of(pool, &user_id, as_of).await.unwrap_or_default();
-    let incoming_total = Pence::from_pounds_f32(incomings.iter().map(|i| i.net_value).sum());
-    let next_pay_day: i32 = incomings
-        .iter()
-        .find(|i| i.payday.unwrap_or(false))
-        .map(|i| i.incoming_month_day)
-        .unwrap_or(25);
+    // 2. Incomings (or Living off Savings Drawdown when active and not time-traveling)
+    let income_ctx = crate::savings_only::resolve_effective_income_context(pool, &user_id, as_of).await?;
+    let living_off_savings_active = income_ctx.is_living_off_savings;
+    let incoming_total = income_ctx.incoming_total;
+    let next_pay_day: i32 = income_ctx.nominal_payday;
 
     let nominal_payday = next_pay_day.max(1);
     let cycle_start = crate::historic_spent::find_last_payday_date(today, nominal_payday);
@@ -631,26 +729,35 @@ pub async fn calculate_spog_as_of(
         _ => (Pence::ZERO, None, None, 0),
     };
 
-    // Surplus & Allowances (accounting for active Savings Plan percentage & Yearly Bills Reserve)
-    let savings_plan_row = sqlx::query(
-        r#"
-        SELECT id, savingspercentage
-        FROM savings_plan
-        WHERE (userid = $1 OR user_id = $1)
-          AND (archived IS NULL OR archived = false)
-        ORDER BY createdat DESC NULLS LAST, id DESC
-        LIMIT 1
-        "#,
-    )
-    .bind(&user_id)
-    .fetch_optional(pool)
-    .await?;
+    // Surplus & Allowances (accounting for active Savings Plan percentage & Yearly Bills Reserve;
+    // Living off Savings pauses Savings Plan transfers at £0 without mutating DB rows)
+    let (active_plan_id, savings_percentage) = if living_off_savings_active {
+        (None, 0)
+    } else {
+        let savings_plan_row = sqlx::query(
+            r#"
+            SELECT id, savingspercentage
+            FROM savings_plan
+            WHERE (userid = $1 OR user_id = $1)
+              AND (archived IS NULL OR archived = false)
+            ORDER BY createdat DESC NULLS LAST, id DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(&user_id)
+        .fetch_optional(pool)
+        .await?;
 
-    let (active_plan_id, savings_percentage) = match savings_plan_row {
-        Some(r) => (Some(r.get::<i64, _>("id")), r.get::<i32, _>("savingspercentage")),
-        None => (None, 0),
+        match savings_plan_row {
+            Some(r) => (Some(r.get::<i64, _>("id")), r.get::<i32, _>("savingspercentage")),
+            None => (None, 0),
+        }
     };
-    let savings_plan_cost = incoming_total * (savings_percentage as f64 / 100.0);
+    let savings_plan_cost = if living_off_savings_active {
+        Pence::ZERO
+    } else {
+        incoming_total * (savings_percentage as f64 / 100.0)
+    };
     let (surplus, baseline, bills_only_baseline) = compute_spog_surplus_and_baselines(
         incoming_total,
         outgoing_total,
@@ -662,7 +769,7 @@ pub async fn calculate_spog_as_of(
     let max_per_week = max_per_day * 7i64;
     let max_per_month = surplus;
 
-    // Fetch active Savings Plan priority items for Payday transfers overview
+    // Fetch active Savings Plan priority items for Payday transfers overview (empty when paused)
     let mut savings_plan_items = Vec::new();
     if let Some(pid) = active_plan_id {
         let items_rows = sqlx::query(
@@ -1147,6 +1254,18 @@ pub async fn calculate_spog_as_of(
         }
     }
 
+    if living_off_savings_active && income_ctx.settings.plan_key != "active_pot" {
+        if let Some(ref sp) = income_ctx.selected_plan {
+            for (_, _, acc_id_opt) in &sp.sections {
+                if let Some(aid) = acc_id_opt {
+                    if !balance_acc_ids.contains(aid) {
+                        balance_acc_ids.push(*aid);
+                    }
+                }
+            }
+        }
+    }
+
     let balance_map = crate::historic_spent::load_account_balances(pool, &balance_acc_ids)
         .await
         .unwrap_or_default();
@@ -1160,7 +1279,23 @@ pub async fn calculate_spog_as_of(
         as_of_epoch_end,
     );
 
-    let spending_plan = if let Some(ref pr) = active_pot_row {
+    let spending_plan = if living_off_savings_active && income_ctx.settings.plan_key != "active_pot" {
+        income_ctx.selected_plan.as_ref().map(|sp| {
+            assemble_spog_spending_plan(
+                sp.name.clone(),
+                &sp.sections,
+                &all_account_statuses,
+                &balance_map,
+                cycle_start_sec,
+                now_sec,
+                days_left,
+                days_between_paydays,
+                surplus,
+                spent_this_month,
+                pot_balance,
+            )
+        })
+    } else if let Some(ref pr) = active_pot_row {
         let sp_name: Option<String> = pr.get("spending_plan_name");
         if let Some(name) = sp_name {
             if !name.trim().is_empty() {
@@ -1172,7 +1307,7 @@ pub async fn calculate_spog_as_of(
                 let fuel_account_id: Option<i64> = pr.get("fuel_account_id");
                 let transport_account_id: Option<i64> = pr.get("transport_account_id");
 
-                let sections = build_spog_spending_sections(
+                let section_defs = parse_pot_section_defs(
                     sp_sections_json.as_deref(),
                     sp_food,
                     sp_fuel,
@@ -1180,44 +1315,21 @@ pub async fn calculate_spog_as_of(
                     food_account_id,
                     fuel_account_id,
                     transport_account_id,
+                );
+
+                Some(assemble_spog_spending_plan(
+                    name,
+                    &section_defs,
                     &all_account_statuses,
                     &balance_map,
                     cycle_start_sec,
                     now_sec,
                     days_left,
                     days_between_paydays,
-                );
-
-                let planned_sections_total: Pence = sections.iter().map(|s| s.planned_amount).sum();
-                let allowance_comparison =
-                    crate::pot::compare_to_allowance(planned_sections_total, surplus);
-                let remaining_essentials: Pence = sections.iter().map(|s| s.remaining).sum();
-                let remaining_allowance = (surplus - spent_this_month).max(Pence::ZERO);
-                let adjusted_fun = remaining_allowance - remaining_essentials;
-                let is_deficit = adjusted_fun.is_negative();
-                let absolute_deficit = adjusted_fun.abs();
-                let fun_left_per_day = if is_deficit || days_left <= 0 {
-                    Pence::ZERO
-                } else {
-                    adjusted_fun.checked_div_days(days_left as i64)
-                };
-
-                Some(SpogSpendingPlanDto {
-                    name,
-                    max_monthly_allowance: surplus,
+                    surplus,
                     spent_this_month,
-                    remaining_allowance,
-                    sections,
-                    planned_sections_total,
-                    allowance_comparison,
-                    remaining_essentials,
-                    adjusted_fun,
-                    is_deficit,
-                    absolute_deficit,
-                    fun_left_per_day,
-                    days_until_next_payday: days_left,
-                    actual_monthly_pot_balance: pot_balance,
-                })
+                    pot_balance,
+                ))
             } else {
                 None
             }
@@ -1280,6 +1392,7 @@ pub async fn calculate_spog_as_of(
         is_payday_today,
         payday_transfers_count,
         payday_transfers_total,
+        living_off_savings_active,
     })
 }
 
@@ -2335,5 +2448,79 @@ mod tests {
         let remaining_total: Pence = sections.iter().map(|s| s.remaining).sum();
         assert_eq!(planned_total, Pence::from_pounds_f64(724.82));
         assert_eq!(remaining_total, Pence::from_pounds_f64(722.72));
+    }
+
+    #[test]
+    fn test_spog_surplus_in_living_off_savings_equals_spending_plan() {
+        let spending_plan = Pence::from_pounds_f64(800.00);
+        let outgoings = Pence::from_pounds_f64(1200.00);
+        let bills_cost = Pence::from_pounds_f64(600.00);
+        let yearly_reserve = Pence::from_pounds_f64(150.00);
+        let incoming_total = Pence::from_pounds_f64(2150.00);
+        let savings_plan_cost = Pence::ZERO;
+
+        let (surplus, baseline, bills_only_baseline) = compute_spog_surplus_and_baselines(
+            incoming_total,
+            outgoings,
+            bills_cost,
+            yearly_reserve,
+            savings_plan_cost,
+        );
+
+        assert_eq!(surplus, spending_plan);
+        assert_eq!(baseline, incoming_total);
+        assert_eq!(bills_only_baseline, spending_plan + bills_cost + yearly_reserve);
+    }
+
+    #[test]
+    fn test_spog_dynamic_spending_plan_from_selected_plan_aligns_with_surplus() {
+        let gruelling_total = Pence::from_pence(crate::savings_only::GRUELLING_TOTAL_PENCE);
+        let gruelling_sections = vec![("Food".to_string(), gruelling_total, None)];
+
+        let dto = assemble_spog_spending_plan(
+            "Gruelling".to_string(),
+            &gruelling_sections,
+            &[],
+            &std::collections::HashMap::new(),
+            1000,
+            5000,
+            15,
+            30,
+            gruelling_total,
+            Pence::ZERO,
+            Pence::from_pounds_f64(216.67),
+        );
+
+        assert_eq!(dto.name, "Gruelling");
+        assert_eq!(dto.sections.len(), 1);
+        assert_eq!(dto.sections[0].heading, "Food");
+        assert_eq!(dto.planned_sections_total, gruelling_total);
+        assert_eq!(dto.max_monthly_allowance, gruelling_total);
+        assert_eq!(dto.allowance_comparison.difference, Pence::ZERO);
+        assert!(!dto.allowance_comparison.is_over_allowance);
+
+        // Custom preset with custom sections aligns 1:1 with surplus
+        let custom_total = Pence::from_pounds_f64(450.00);
+        let custom_sections = vec![
+            ("Food".to_string(), Pence::from_pounds_f64(300.00), None),
+            ("Transport".to_string(), Pence::from_pounds_f64(150.00), None),
+        ];
+        let custom_dto = assemble_spog_spending_plan(
+            "Lean Living".to_string(),
+            &custom_sections,
+            &[],
+            &std::collections::HashMap::new(),
+            1000,
+            5000,
+            15,
+            30,
+            custom_total,
+            Pence::from_pounds_f64(50.00),
+            Pence::from_pounds_f64(400.00),
+        );
+        assert_eq!(custom_dto.name, "Lean Living");
+        assert_eq!(custom_dto.sections.len(), 2);
+        assert_eq!(custom_dto.planned_sections_total, custom_total);
+        assert_eq!(custom_dto.allowance_comparison.difference, Pence::ZERO);
     }
 }

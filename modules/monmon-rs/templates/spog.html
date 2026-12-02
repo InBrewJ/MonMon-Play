@@ -142,6 +142,11 @@
                         <div>• <b>MAX / day</b>: £<span id="dyn-max-day">{{ metrics.max_per_day }}</span></div>
                         <div>• <b>MAX / week</b>: £<span id="dyn-max-week">{{ metrics.max_per_week }}</span></div>
                         <div>• <b>MAX / month</b>: £<span id="dyn-max-month">{{ metrics.max_per_month }}</span></div>
+                        {% if metrics.living_off_savings_active %}
+                        <div id="spog-savings-drawdown-cell" title="Monthly drawdown from non-earmarked short-term savings covering your spending plan, recurring outgoings, and Yearly Bills Reserve (Living off Savings mode)">
+                            • <b style="border-bottom: 1px dotted var(--text-muted); cursor: help;">Savings Drawdown</b>: £<span id="spog-drawdown-amount">{{ metrics.incoming_total }}</span>
+                        </div>
+                        {% endif %}
                     </div>
                     {% if metrics.yearly_bills_reserve.is_positive() %}
                     <div id="spog-yearly-bills-reserve-note"
@@ -230,7 +235,13 @@
                             </div>
                             <div style="font-size: 0.76rem; color: var(--text-muted); margin-top: 2px; border-top: 1px dotted var(--border-color); padding-top: 3px; display: flex; justify-content: space-between;">
                                 <span>Equivalent calculation:</span>
+                                {% if metrics.living_off_savings_active %}
+                                <span title="Living off Savings mode: monthly drawdown from non-earmarked short-term savings instead of salary incoming">
+                                    <span style="border-bottom: 1px dotted var(--text-muted); cursor: help;">Savings Drawdown</span> (£{{ metrics.incoming_total }}) − Savings (£{{ metrics.savings_plan_total }})
+                                </span>
+                                {% else %}
                                 <span>Income (£{{ metrics.incoming_total }}) − Savings (£{{ metrics.savings_plan_total }})</span>
+                                {% endif %}
                             </div>
 
                             <!-- Bills Only Baseline -->
@@ -262,6 +273,9 @@
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
                     <span style="font-weight: 700; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); display: inline-flex; align-items: center; gap: 6px;">
                         <i class="fas fa-piggy-bank" style="color: var(--primary);"></i> Savings Plan
+                        {% if metrics.living_off_savings_active %}
+                            <span class="badge-pill" style="background: rgba(245, 158, 11, 0.16); color: #d97706; font-size: 0.7rem; font-weight: 800; text-transform: uppercase;">Paused</span>
+                        {% endif %}
                     </span>
                     <span class="badge-pill" style="background: var(--primary-light); color: var(--primary); border: 1px solid var(--border-color);">
                         Next Pay: <span id="next-payday-ddmmyyyy">{{ metrics.next_pay_date }}</span> ({{ metrics.days_until_next_payday }}d away)
@@ -281,7 +295,12 @@
                         <span><i class="fas fa-exchange-alt" style="color: var(--primary); margin-right: 4px;"></i> Payday Transfer List</span>
                         <span style="font-weight: 600; text-transform: none; font-size: 0.75rem; color: var(--text-main);">Total: £{{ metrics.savings_plan_total }}</span>
                     </div>
-                    {% if metrics.savings_plan_items.is_empty() %}
+                    {% if metrics.living_off_savings_active %}
+                        <div id="spog-savings-plan-paused-note" style="padding: 10px 12px; border-radius: 6px; background: rgba(245, 158, 11, 0.12); border-left: 3px solid #f59e0b; font-size: 0.82rem; color: var(--text-main); text-align: left;">
+                            <i class="fas fa-pause-circle" style="color: #f59e0b; margin-right: 5px;"></i>
+                            <strong>Savings Plan transfers are paused</strong> while Living off Savings mode is active (£0.00 deducted). Your saved plan items remain untouched.
+                        </div>
+                    {% else if metrics.savings_plan_items.is_empty() %}
                         <div style="padding: 10px; border-radius: 6px; background: var(--card-bg-subtle); border: 1px dashed var(--border-color); font-size: 0.82rem; color: var(--text-muted); text-align: center;">
                             No items configured in active savings plan.
                         </div>

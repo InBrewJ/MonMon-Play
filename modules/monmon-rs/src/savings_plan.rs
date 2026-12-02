@@ -72,6 +72,21 @@ pub struct SavingsPlanDto {
     pub max_surplus: f32,
     pub items: Vec<SavingsPlanItemDto>,
     pub previous_plans: Vec<SavingsPlanSummaryDto>,
+    #[serde(default)]
+    pub living_off_savings_active: bool,
+}
+
+/// Pauses monthly Savings Plan percentage/target allocations when Living off Savings mode
+/// is active while preserving all saved items intact for reference.
+pub fn apply_living_off_savings_to_savings_plan_dto(
+    dto: &mut SavingsPlanDto,
+    spending_plan_total: f32,
+) {
+    dto.living_off_savings_active = true;
+    dto.savings_percentage = 0;
+    dto.target_amount = 0.0;
+    dto.unallocated_amount = 0.0;
+    dto.max_surplus = (spending_plan_total.max(0.0) * 100.0).round() / 100.0;
 }
 
 pub fn compute_max_surplus_after_reserve(
@@ -489,6 +504,7 @@ pub fn deduct_deficit_from_slice(current_slice: f32, unallocated: f32) -> f32 {
 // Database Helpers & Loaders
 // -------------------------------------------------------------
 
+#[allow(dead_code)]
 pub async fn get_user_incoming_total(pool: &PgPool, user_id: &str) -> f32 {
     let row = sqlx::query(
         r#"
@@ -508,6 +524,7 @@ pub async fn get_user_incoming_total(pool: &PgPool, user_id: &str) -> f32 {
     }
 }
 
+#[allow(dead_code)]
 pub async fn get_user_nominal_payday(pool: &PgPool, user_id: &str) -> i32 {
     sqlx::query_scalar(
         "SELECT incomingmonthday FROM incoming WHERE (userid = $1 OR user_id = $1) AND (archived IS NULL OR archived = false) AND payday = true ORDER BY id ASC LIMIT 1",
@@ -530,6 +547,16 @@ pub async fn get_or_create_active_plan_for_date(
     user_id: &str,
     as_of_date: chrono::NaiveDate,
     plan_for: Option<&str>,
+) -> Result<SavingsPlanDto, sqlx::Error> {
+    get_or_create_active_plan_for_date_as_of(pool, user_id, as_of_date, plan_for, None).await
+}
+
+pub async fn get_or_create_active_plan_for_date_as_of(
+    pool: &PgPool,
+    user_id: &str,
+    as_of_date: chrono::NaiveDate,
+    plan_for: Option<&str>,
+    time_travel_as_of: Option<chrono::NaiveDate>,
 ) -> Result<SavingsPlanDto, sqlx::Error> {
     let resolved = resolve_user_id(pool, user_id).await;
 
@@ -655,9 +682,19 @@ pub async fn get_or_create_active_plan_for_date(
             .await;
     }
 
-    let incoming_total = get_user_incoming_total(pool, &resolved).await;
-    let outgoings = crate::db::list_outgoings(pool, &resolved).await.unwrap_or_default();
-    let nominal_payday = get_user_nominal_payday(pool, &resolved).await;
+    let income_ctx = crate::savings_only::resolve_effective_income_context(
+        pool,
+        &resolved,
+        time_travel_as_of,
+    )
+    .await?;
+    let incoming_total = income_ctx.incoming_total.to_pounds_f32();
+    let outgoings = crate::db::list_outgoings_as_of(pool, &resolved, time_travel_as_of)
+        .await
+        .unwrap_or_default();
+    let nominal_payday = income_ctx.nominal_payday.max(1);
+    let as_of_epoch_end =
+        time_travel_as_of.map(|d| d.and_hms_opt(23, 59, 59).unwrap().and_utc().timestamp());
     let (
         effective_date,
         is_payday_today,
@@ -675,7 +712,7 @@ pub async fn get_or_create_active_plan_for_date(
         &outgoings,
         effective_date,
         nominal_payday,
-        None,
+        as_of_epoch_end,
     )
     .await;
     let yearly_reserve_info = crate::db::load_user_yearly_bills_reserve(
@@ -684,7 +721,7 @@ pub async fn get_or_create_active_plan_for_date(
         effective_date,
         nominal_payday,
         &outgoings,
-        None,
+        as_of_epoch_end,
     )
     .await;
     let (yearly_bills_reserve, yearly_bills_reserve_account, yearly_bills_reserve_tooltip, yearly_bills_count) =
@@ -730,7 +767,7 @@ pub async fn get_or_create_active_plan_for_date(
         })
         .collect();
 
-    Ok(SavingsPlanDto {
+    let mut dto = SavingsPlanDto {
         id: plan_id,
         user_id: resolved,
         name,
@@ -752,7 +789,17 @@ pub async fn get_or_create_active_plan_for_date(
         max_surplus: (max_surplus * 100.0).round() / 100.0,
         items,
         previous_plans,
-    })
+        living_off_savings_active: false,
+    };
+
+    if income_ctx.is_living_off_savings {
+        apply_living_off_savings_to_savings_plan_dto(
+            &mut dto,
+            income_ctx.spending_plan_total.to_pounds_f32(),
+        );
+    }
+
+    Ok(dto)
 }
 
 // -------------------------------------------------------------
@@ -761,14 +808,18 @@ pub async fn get_or_create_active_plan_for_date(
 
 pub async fn get_savings_plan_api(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Query(q): Query<SavingsPlanQuery>,
 ) -> Result<Json<SavingsPlanDto>, (StatusCode, String)> {
     let user_id = q.get_user_id();
-    get_or_create_active_plan_for_date(
+    let (today, is_time_travel) = crate::time_travel::get_effective_date(&headers);
+    let time_travel_as_of = if is_time_travel { Some(today) } else { None };
+    get_or_create_active_plan_for_date_as_of(
         &state.pool,
         &user_id,
-        chrono::Local::now().date_naive(),
+        today,
         q.plan_for.as_deref(),
+        time_travel_as_of,
     )
     .await
     .map(Json)
@@ -1179,11 +1230,14 @@ pub async fn get_savings_plan_page(
     Query(query): Query<SavingsPlanQuery>,
 ) -> Result<Html<String>, (StatusCode, String)> {
     let raw_uid = crate::pot::get_user_id_from_headers_or_default(&headers, query.user_id.as_deref());
-    let plan = get_or_create_active_plan_for_date(
+    let (today, is_time_travel) = crate::time_travel::get_effective_date(&headers);
+    let time_travel_as_of = if is_time_travel { Some(today) } else { None };
+    let plan = get_or_create_active_plan_for_date_as_of(
         &state.pool,
         &raw_uid,
-        chrono::Local::now().date_naive(),
+        today,
         query.plan_for.as_deref(),
+        time_travel_as_of,
     )
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -1237,9 +1291,17 @@ pub async fn get_edit_savings_plan_item_page(
     axum::extract::Path(item_id): axum::extract::Path<i64>,
 ) -> Result<Html<String>, (StatusCode, String)> {
     let raw_uid = crate::pot::get_user_id_from_headers_or_default(&headers, None);
-    let plan = get_or_create_active_plan(&state.pool, &raw_uid)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let (today, is_time_travel) = crate::time_travel::get_effective_date(&headers);
+    let time_travel_as_of = if is_time_travel { Some(today) } else { None };
+    let plan = get_or_create_active_plan_for_date_as_of(
+        &state.pool,
+        &raw_uid,
+        today,
+        None,
+        time_travel_as_of,
+    )
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let monthly_pot = get_active_monthly_pot(&state.pool, &raw_uid).await;
 
     let editing_item = plan.items.iter().find(|i| i.id == item_id).cloned();
@@ -1467,6 +1529,9 @@ pub async fn update_percentage_form_handler(
     let plan = get_or_create_active_plan(&state.pool, &raw_uid)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if plan.living_off_savings_active {
+        return Ok(Redirect::to("/savingsPlan"));
+    }
 
     let plan_id = form.plan_id.unwrap_or(plan.id);
     let new_percent = form.savings_percentage.clamp(0, 100);
@@ -1508,6 +1573,9 @@ pub async fn balance_evenly_form_handler(
     let plan = get_or_create_active_plan(&state.pool, &raw_uid)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if plan.living_off_savings_active {
+        return Ok(Redirect::to("/savingsPlan"));
+    }
 
     let mut items = plan.items;
     balance_items_evenly(&mut items, plan.target_amount);
@@ -1532,6 +1600,9 @@ pub async fn trim_deficit_form_handler(
     let plan = get_or_create_active_plan(&state.pool, &raw_uid)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if plan.living_off_savings_active {
+        return Ok(Redirect::to("/savingsPlan"));
+    }
 
     let mut items = plan.items;
     trim_items_deficit(&mut items, plan.target_amount);
@@ -1643,6 +1714,9 @@ pub async fn save_allocations_form_handler(
     let plan = get_or_create_active_plan(&state.pool, &raw_uid)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if plan.living_off_savings_active {
+        return Ok(Redirect::to("/savingsPlan"));
+    }
 
     let now_ms = chrono::Utc::now().timestamp_millis();
     for (item_id, amount) in parse_allocation_amounts(&form) {
@@ -2052,6 +2126,7 @@ mod tests {
             max_surplus: 2000.0,
             items: vec![],
             previous_plans: vec![],
+            living_off_savings_active: false,
         };
 
         // If monthly pot budget is £1400: target pot = 2000 - 1400 = 600 => (600/3000)*100 = 20%
@@ -2125,6 +2200,7 @@ mod tests {
             max_surplus,
             items: vec![],
             previous_plans: vec![],
+            living_off_savings_active: false,
         };
 
         assert_eq!(plan.max_percent(), 70);
@@ -2202,5 +2278,146 @@ mod tests {
         assert_eq!(eff_non_pd, dec_1);
         assert!(!is_pd3);
         assert!(!is_next3);
+    }
+
+    #[test]
+    fn test_savings_plan_paused_in_living_off_savings() {
+        let mut dto = SavingsPlanDto {
+            id: 42,
+            user_id: "demo".into(),
+            name: "Monthly Savings Plan".into(),
+            savings_percentage: 25,
+            incoming_total: 2800.0,
+            outgoing_total: 1200.0,
+            yearly_bills_reserve: 150.0,
+            yearly_bills_reserve_account: Some("Yearly Bills".into()),
+            yearly_bills_reserve_tooltip: None,
+            yearly_bills_count: 2,
+            cycle_yearly_bills_coverage: Default::default(),
+            is_payday_today: false,
+            planning_for_next_payday: false,
+            today_payday_label: String::new(),
+            next_payday_label: String::new(),
+            target_amount: 700.0,
+            total_allocated: 700.0,
+            unallocated_amount: 0.0,
+            max_surplus: 1450.0,
+            items: vec![SavingsPlanItemDto {
+                id: 1,
+                savings_plan_id: 42,
+                name: "Emergency Fund".into(),
+                item_type: "SAVINGS_TARGET".into(),
+                account_id: Some(10),
+                account_name: Some("Savings".into()),
+                account_type: Some("SHORT_TERM_SAVINGS".into()),
+                account_limit: None,
+                current_balance: Some(1000.0),
+                debt_owed: 0.0,
+                remaining_to_target: 4000.0,
+                rough_months: Some(6),
+                target_amount: 5000.0,
+                monthly_amount: 700.0,
+                priority: 1,
+                locked: false,
+                archived: false,
+            }],
+            previous_plans: vec![],
+            living_off_savings_active: false,
+        };
+
+        apply_living_off_savings_to_savings_plan_dto(&mut dto, 800.0);
+
+        assert!(dto.living_off_savings_active);
+        assert_eq!(dto.savings_percentage, 0);
+        assert_eq!(dto.target_amount, 0.0);
+        assert_eq!(dto.unallocated_amount, 0.0);
+        assert_eq!(dto.max_surplus, 800.0);
+        assert_eq!(dto.breadline_month(), 800.0);
+        assert!(!dto.is_overallocated());
+        assert!(!dto.is_percentage_over_max());
+        assert_eq!(dto.items.len(), 1);
+        assert_eq!(dto.items[0].monthly_amount, 700.0);
+    }
+
+    #[test]
+    fn test_savings_plan_template_renders_paused_banner_when_active_and_normal_when_inactive() {
+        let base_plan = SavingsPlanDto {
+            id: 7,
+            user_id: "demo".into(),
+            name: "Monthly Savings Plan".into(),
+            savings_percentage: 25,
+            incoming_total: 2800.0,
+            outgoing_total: 1200.0,
+            yearly_bills_reserve: 150.0,
+            yearly_bills_reserve_account: None,
+            yearly_bills_reserve_tooltip: None,
+            yearly_bills_count: 0,
+            cycle_yearly_bills_coverage: Default::default(),
+            is_payday_today: false,
+            planning_for_next_payday: false,
+            today_payday_label: String::new(),
+            next_payday_label: String::new(),
+            target_amount: 700.0,
+            total_allocated: 700.0,
+            unallocated_amount: 0.0,
+            max_surplus: 1450.0,
+            items: vec![SavingsPlanItemDto {
+                id: 1,
+                savings_plan_id: 7,
+                name: "Emergency Fund".into(),
+                item_type: "SAVINGS_TARGET".into(),
+                account_id: None,
+                account_name: None,
+                account_type: None,
+                account_limit: None,
+                current_balance: Some(1000.0),
+                debt_owed: 0.0,
+                remaining_to_target: 4000.0,
+                rough_months: Some(6),
+                target_amount: 5000.0,
+                monthly_amount: 700.0,
+                priority: 1,
+                locked: false,
+                archived: false,
+            }],
+            previous_plans: vec![],
+            living_off_savings_active: false,
+        };
+
+        let normal_tmpl = SavingsPlanTemplate {
+            plan: base_plan.clone(),
+            accounts: vec![],
+            editing: false,
+            editing_item: None,
+            monthly_pot: None,
+        };
+        let normal_html = normal_tmpl.render().expect("normal template renders");
+        assert!(!normal_html.contains("living-off-savings-paused-banner"));
+        assert!(!normal_html.contains("Savings Drawdown"));
+        assert!(normal_html.contains("Monthly Income"));
+
+        let mut paused_plan = base_plan;
+        paused_plan.incoming_total = 2150.0;
+        apply_living_off_savings_to_savings_plan_dto(&mut paused_plan, 800.0);
+
+        let paused_tmpl = SavingsPlanTemplate {
+            plan: paused_plan.clone(),
+            accounts: vec![],
+            editing: false,
+            editing_item: None,
+            monthly_pot: None,
+        };
+        let paused_html = paused_tmpl.render().expect("paused template renders");
+        assert!(paused_html.contains("id=\"living-off-savings-paused-banner\""));
+        assert!(paused_html.contains("Savings Plan Allocations Paused"));
+        assert!(paused_html.contains("Savings Drawdown"));
+        assert!(paused_html.contains("Emergency Fund"));
+        assert!(paused_html.contains("£700"));
+
+        // Serde backward compatibility: missing livingOffSavingsActive defaults to false
+        let mut json_val = serde_json::to_value(&paused_plan).unwrap();
+        json_val.as_object_mut().unwrap().remove("livingOffSavingsActive");
+        let roundtrip: SavingsPlanDto = serde_json::from_value(json_val).unwrap();
+        assert!(!roundtrip.living_off_savings_active);
     }
 }

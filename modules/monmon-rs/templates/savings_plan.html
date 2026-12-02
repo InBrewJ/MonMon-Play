@@ -67,6 +67,36 @@
     </div>
     {% endif %}
 
+    {% if plan.living_off_savings_active %}
+    <div id="living-off-savings-paused-banner"
+         role="status"
+         style="background: linear-gradient(135deg, rgba(245, 158, 11, 0.14) 0%, rgba(99, 102, 241, 0.12) 100%); border: 1px solid rgba(245, 158, 11, 0.45); border-left: 5px solid #f59e0b; border-radius: 10px; padding: 1rem 1.25rem; margin-bottom: 1.25rem; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 10px;">
+            <div style="display: flex; align-items: flex-start; gap: 12px; flex: 1; min-width: 240px;">
+                <div style="width: 38px; height: 38px; border-radius: 50%; background: rgba(245, 158, 11, 0.2); color: #d97706; display: flex; align-items: center; justify-content: center; font-size: 1.1rem; flex-shrink: 0;">
+                    <i class="fas fa-pause-circle"></i>
+                </div>
+                <div>
+                    <div style="font-weight: 800; font-size: 1rem; color: var(--text-main);">
+                        Savings Plan Allocations Paused (Living off Savings Active)
+                    </div>
+                    <div style="font-size: 0.85rem; color: var(--text-main); margin-top: 3px; line-height: 1.45;">
+                        Monthly Savings Plan allocations are paused (<strong>£0.00 deducted</strong>) while Living off Savings mode is active. All saved payoff &amp; savings items below remain preserved untouched.
+                    </div>
+                </div>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <a href="/savingsOnly" class="w3-button w3-round w3-small" style="background: var(--primary); color: #fff; font-weight: 700; text-decoration: none;">
+                    <i class="fas fa-hourglass-half"></i> View Runway
+                </a>
+                <a href="/settings#living-off-savings" class="w3-button w3-round w3-small" style="background: var(--card-bg); border: 1px solid var(--border-color); color: var(--text-main); font-weight: 700; text-decoration: none;">
+                    <i class="fas fa-sliders-h"></i> Settings
+                </a>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+
     <!-- Mobile Navigation Pills for Swipable Cards -->
     <div class="deck-nav" id="savings-plan-nav" role="tablist" aria-label="Savings Plan Sections">
         <button type="button" class="deck-nav-pill active" data-target="savings-plan-{{ plan.id }}" role="tab" aria-selected="true">
@@ -91,6 +121,9 @@
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; border-bottom: 1px solid var(--border-color); padding-bottom: 0.75rem; flex-wrap: wrap; gap: 10px;">
                 <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 8px;">
                     <span class="badge-pill" style="background: var(--primary-light); color: var(--primary); font-weight: 700;">ACTIVE PLAN</span>
+                    {% if plan.living_off_savings_active %}
+                    <span class="badge-pill" style="background: rgba(245, 158, 11, 0.16); color: #d97706; border: 1px solid rgba(245, 158, 11, 0.35); font-weight: 800;">PAUSED</span>
+                    {% endif %}
                     <strong style="font-size: 1.1rem;">{{ plan.name }}</strong>
                     {% if plan.is_payday_today %}
                     <div id="payday-planning-switcher" style="display: inline-flex; align-items: center; gap: 4px; background: var(--card-bg-subtle); border: 1px solid var(--border-color); border-radius: 999px; padding: 3px; font-size: 0.78rem; margin-left: 6px;">
@@ -136,7 +169,11 @@
 
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin-bottom: 1.25rem;">
                 <div class="metric-box" id="plan-incoming-total" data-incoming="{{ plan.incoming_total }}">
+                    {% if plan.living_off_savings_active %}
+                    <div style="font-size: 0.8rem; color: var(--text-muted);" title="Monthly drawdown from non-earmarked short-term savings covering your spending plan, recurring outgoings, and Yearly Bills Reserve">Savings Drawdown</div>
+                    {% else %}
                     <div style="font-size: 0.8rem; color: var(--text-muted);">Monthly Income</div>
+                    {% endif %}
                     <div style="font-size: 1.3rem; font-weight: 700; color: var(--text-main);">£{{ plan.incoming_total }}</div>
                 </div>
                 {% if plan.has_yearly_bills_reserve() %}
@@ -261,7 +298,7 @@
                             • Leaves <b>MAX / month: <span id="savings-plan-breadline" style="color: #16a34a; font-weight: 700;">£{{ plan.breadline_month() }} (£{{ plan.breadline_week() }}/wk, £{{ plan.breadline_day() }}/day)</span></b>
                         </span>
                     </label>
-                    {% if monthly_pot.is_some() %}
+                    {% if monthly_pot.is_some() && !plan.living_off_savings_active %}
                         <button type="button"
                                 id="btn-snap-monthly-pot"
                                 class="w3-button w3-round w3-small"
@@ -282,9 +319,10 @@
                            data-max-surplus="{{ plan.max_surplus }}"
                            data-max-percent="{{ plan.max_percent() }}"
                            data-days="30"
-                           {% if monthly_pot.is_some() %}
+                           {% if monthly_pot.is_some() && !plan.living_off_savings_active %}
                            data-pot-budget="{{ self.pot_target_budget() }}"
                            {% endif %}
+                           {% if plan.living_off_savings_active %}disabled{% endif %}
                            style="width: 100%;">
                 </div>
                 <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; color: var(--text-muted); margin-top: 4px;">
@@ -336,16 +374,18 @@
                     <input type="hidden" name="planId" value="{{ plan.id }}">
                     <input type="hidden" name="savingsPercentage" id="savingsPercentageInput" value="{{ plan.savings_percentage }}">
                     <input type="hidden" name="planFor" value="{% if plan.planning_for_next_payday %}next{% else %}today{% endif %}">
-                    <button type="submit" class="w3-button w3-round w3-small" style="background: var(--primary); color: #fff;">
+                    <button type="submit" class="w3-button w3-round w3-small" style="background: var(--primary); color: #fff;" {% if plan.living_off_savings_active %}disabled{% endif %}>
                         <i class="fas fa-check"></i> Save Target Percentage
                     </button>
-                    <span style="font-size: 0.8rem; color: var(--text-muted);">Adjust the slider to scale all sliced items proportionally</span>
+                    <span style="font-size: 0.8rem; color: var(--text-muted);">{% if plan.living_off_savings_active %}Paused while Living off Savings mode is active (0% / £0.00 deducted){% else %}Adjust the slider to scale all sliced items proportionally{% endif %}</span>
                 </form>
             </div>
 
             <!-- Allocation Warning Banner -->
             <div id="unallocated-alert" class="w3-panel w3-round {% if plan.is_overallocated() %}w3-pale-red w3-border-red{% else %}w3-pale-green w3-border-green{% endif %}" style="margin: 0.5rem 0 1rem; padding: 8px 12px; font-size: 0.9rem; border-left: 4px solid;">
-                {% if plan.is_overallocated() %}
+                {% if plan.living_off_savings_active %}
+                    <i class="fas fa-pause-circle"></i> Savings Plan paused — <b>£0.00</b> deducted this month ({{ plan.items.len() }} saved item{% if plan.items.len() != 1 %}s{% endif %} preserved untouched)
+                {% else if plan.is_overallocated() %}
                     <i class="fas fa-exclamation-triangle"></i> Sliced allocations exceed monthly target by <b>£{{ plan.abs_unallocated() }}</b>
                 {% else %}
                     <i class="fas fa-check-circle"></i> <b>£{{ plan.unallocated_amount }}</b> remaining to slice
@@ -365,7 +405,7 @@
                     <button type="button" id="btn-save-allocations" class="w3-button w3-round w3-small" style="background: var(--success); color: #fff; font-weight: 700; display: none; box-shadow: 0 2px 8px rgba(16, 185, 129, 0.35);">
                         <i class="fas fa-check" style="margin-right: 4px;"></i> Save Slices
                     </button>
-                    {% if !plan.items.is_empty() %}
+                    {% if !plan.items.is_empty() && !plan.living_off_savings_active %}
                         <form method="POST" action="/savingsPlan/balanceEvenly/{{ plan.id }}" style="margin: 0; display: inline;">
                             <button type="submit" class="w3-button w3-round w3-small" style="background: var(--card-bg-subtle); border: 1px solid var(--border-color); color: var(--text-main); font-weight: 600; cursor: pointer;" title="Distribute target pot evenly across all unlocked items">
                                 <i class="fas fa-equals" style="margin-right: 4px; color: var(--primary);"></i>Balance Evenly
@@ -534,7 +574,7 @@
                                                    value="{{ item.monthly_amount }}"
                                                    class="item-slice-slider"
                                                    data-id="{{ item.id }}"
-                                                   {% if item.locked %}disabled title="Item is locked (fixed amount)"{% else %}title="Drag to dynamically balance against other items"{% endif %}>
+                                                   {% if item.locked || plan.living_off_savings_active %}disabled title="{% if plan.living_off_savings_active %}Paused while Living off Savings mode is active{% else %}Item is locked (fixed amount){% endif %}"{% else %}title="Drag to dynamically balance against other items"{% endif %}>
                                         </div>
                                     </td>
                                     <td style="padding: 10px 8px;" class="item-duration-cell">
@@ -704,7 +744,7 @@
                                        value="{{ item.monthly_amount }}"
                                        class="item-slice-slider"
                                        data-id="{{ item.id }}"
-                                       {% if item.locked %}disabled title="Item is locked (fixed amount)"{% endif %}
+                                       {% if item.locked || plan.living_off_savings_active %}disabled title="{% if plan.living_off_savings_active %}Paused while Living off Savings mode is active{% else %}Item is locked (fixed amount){% endif %}"{% endif %}
                                        style="width: 100%; height: 32px;">
                             </div>
 
@@ -782,7 +822,7 @@
 
             <!-- Single unified row of action buttons under heading, stacking on mobile -->
             <div class="savings-plan-actions-row">
-                {% if !plan.items.is_empty() %}
+                {% if !plan.items.is_empty() && !plan.living_off_savings_active %}
                     <form method="POST" action="/savingsPlan/balanceEvenly/{{ plan.id }}" class="plan-action-form">
                         <button type="submit" class="w3-button w3-round w3-small plan-action-btn" title="Distribute target pot evenly across all unlocked items">
                             <i class="fas fa-equals" style="margin-right: 4px; color: var(--primary);"></i> Balance evenly

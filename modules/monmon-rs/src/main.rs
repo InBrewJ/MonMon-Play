@@ -1564,4 +1564,97 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn test_spog_template_renders_living_off_savings_labels_and_preserves_normal_mode() {
+        let mut metrics = spog::SpogMetrics {
+            incoming_total: money::Pence::from_pounds_f64(2150.00),
+            outgoing_total: money::Pence::from_pounds_f64(1200.00),
+            yearly_bills_reserve: money::Pence::from_pounds_f64(150.00),
+            yearly_bills_reserve_account: None,
+            yearly_bills_reserve_tooltip: None,
+            yearly_bills_count: 1,
+            cycle_yearly_bills_coverage: Default::default(),
+            surplus: money::Pence::from_pounds_f64(800.00),
+            baseline: money::Pence::from_pounds_f64(2150.00),
+            bills_only_baseline: money::Pence::from_pounds_f64(1550.00),
+            savings_plan_total: money::Pence::ZERO,
+            savings_plan_items: vec![],
+            next_pay_day: 25,
+            next_pay_date: "2026-12-24".to_string(),
+            days_between_paydays: 30,
+            max_per_day: money::Pence::from_pounds_f64(26.67),
+            max_per_week: money::Pence::from_pounds_f64(186.69),
+            max_per_month: money::Pence::from_pounds_f64(800.00),
+            completed_outgoings: money::Pence::ZERO,
+            pending_outgoings: money::Pence::ZERO,
+            bills_cost: money::Pence::from_pounds_f64(600.00),
+            rent_cost: money::Pence::from_pounds_f64(600.00),
+            monthly_pot_left_per_day: money::Pence::from_pounds_f64(26.67),
+            baseline_diff_total: money::Pence::ZERO,
+            is_behind_baseline: false,
+            absolute_baseline_diff_total: money::Pence::ZERO,
+            total_available_debit: money::Pence::ZERO,
+            total_available_credit: money::Pence::ZERO,
+            credit_balance: money::Pence::ZERO,
+            credit_limit: money::Pence::ZERO,
+            credit_usage: money::Pence::ZERO,
+            liquid_savings_pot: money::Pence::from_pounds_f64(10000.00),
+            total_savings_pot: money::Pence::from_pounds_f64(10000.00),
+            account_groups: vec![],
+            spending_plan: None,
+            spent_this_month: money::Pence::ZERO,
+            days_until_next_payday: 22,
+            days_since_last_payday: 8,
+            is_payday_today: false,
+            payday_transfers_count: 1,
+            payday_transfers_total: money::Pence::from_pounds_f64(150.00),
+            living_off_savings_active: true,
+        };
+        let pace = spog::SpendingPaceMetrics {
+            spent_this_month: money::Pence::ZERO,
+            actual_daily_spend: money::Pence::ZERO,
+            daily_overspend: money::Pence::ZERO,
+            is_overspent_daily: false,
+            absolute_daily_overspend: money::Pence::ZERO,
+            baseline_diff_total: money::Pence::ZERO,
+            is_behind_baseline: false,
+            absolute_baseline_diff_total: money::Pence::ZERO,
+            days_since_last_payday: 8,
+        };
+
+        let active_html = SpogTemplate {
+            username: "demo".to_string(),
+            metrics: metrics.clone(),
+            pace: pace.clone(),
+            is_fresh_account: false,
+        }
+        .render()
+        .expect("active spog template renders");
+        assert!(active_html.contains("id=\"spog-savings-drawdown-cell\""));
+        assert!(active_html.contains("Savings Drawdown"));
+        assert!(active_html.contains("id=\"spog-savings-plan-paused-note\""));
+        assert!(active_html.contains("Savings Plan transfers are paused"));
+
+        metrics.living_off_savings_active = false;
+        let normal_html = SpogTemplate {
+            username: "demo".to_string(),
+            metrics: metrics.clone(),
+            pace,
+            is_fresh_account: false,
+        }
+        .render()
+        .expect("normal spog template renders");
+        assert!(!normal_html.contains("spog-savings-drawdown-cell"));
+        assert!(!normal_html.contains("Savings Drawdown"));
+        assert!(!normal_html.contains("spog-savings-plan-paused-note"));
+        assert!(normal_html.contains("Income (£2150.00)"));
+
+        // Serde backward compatibility: missing livingOffSavingsActive defaults to false
+        metrics.living_off_savings_active = true;
+        let mut val = serde_json::to_value(&metrics).unwrap();
+        val.as_object_mut().unwrap().remove("livingOffSavingsActive");
+        let parsed: spog::SpogMetrics = serde_json::from_value(val).unwrap();
+        assert!(!parsed.living_off_savings_active);
+    }
 }
