@@ -388,14 +388,15 @@ pub async fn post_living_off_savings(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Form(form): Form<LivingOffSavingsForm>,
-) -> Redirect {
+) -> Result<Redirect, (StatusCode, String)> {
     let raw_uid = get_user_id_from_headers_or_default(&headers, None);
     let user_id = resolve_user_id(&state.pool, &raw_uid).await;
     let settings = parse_living_off_savings_form(&form);
-    let _ = crate::savings_only::save_living_off_savings_settings(&state.pool, &user_id, &settings)
-        .await;
+    crate::savings_only::save_living_off_savings_settings(&state.pool, &user_id, &settings)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     crate::ed::clear_ed_cache(&user_id);
-    Redirect::to("/settings#living-off-savings-card")
+    Ok(Redirect::to("/settings#living-off-savings-card"))
 }
 
 pub async fn post_settings(
