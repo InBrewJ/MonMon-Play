@@ -95,6 +95,23 @@
         return sign + '£' + (Math.abs(n) / 100).toFixed(2);
     }
 
+    function formatMilestoneLabel(extraNeededPence, targetMonths) {
+        var unit = targetMonths === 1 ? 'month' : 'months';
+        return formatPoundsFromPence(extraNeededPence) + ' more for ' + String(targetMonths) + ' ' + unit;
+    }
+
+    function computeMilestones(potPence, burnPence, baseMonths) {
+        if (burnPence <= 0) return [];
+        var m1 = baseMonths + 1;
+        var m2 = baseMonths + 2;
+        var extra1 = Math.max(0, (m1 * burnPence) - potPence);
+        var extra2 = Math.max(0, (m2 * burnPence) - potPence);
+        return [
+            { targetMonths: m1, extraNeededPence: extra1, label: formatMilestoneLabel(extra1, m1) },
+            { targetMonths: m2, extraNeededPence: extra2, label: formatMilestoneLabel(extra2, m2) }
+        ];
+    }
+
     function computeRunway(potPence, burnPence, todayIso) {
         var pot = Math.max(0, toIntPence(potPence));
         var burn = Math.max(0, toIntPence(burnPence));
@@ -109,7 +126,8 @@
                 fullMonths: 0,
                 remDays: 0,
                 decimalMonths: '0.0',
-                estimatedRunoutDate: null
+                estimatedRunoutDate: null,
+                milestones: []
             };
         }
 
@@ -121,7 +139,8 @@
                 fullMonths: 0,
                 remDays: 0,
                 decimalMonths: '0.0',
-                estimatedRunoutDate: null
+                estimatedRunoutDate: null,
+                milestones: computeMilestones(0, burn, 0)
             };
         }
 
@@ -141,7 +160,8 @@
             fullMonths: fullMonths,
             remDays: remDays,
             decimalMonths: decimalMonths,
-            estimatedRunoutDate: estimatedRunoutDate
+            estimatedRunoutDate: estimatedRunoutDate,
+            milestones: computeMilestones(pot, burn, fullMonths)
         };
     }
 
@@ -152,6 +172,9 @@
         var monthsDaysEl = document.getElementById('runway-months-days');
         var decimalMonthsEl = document.getElementById('runway-decimal-months');
         var endDateEl = document.getElementById('runway-end-date');
+        var milestonesWrapEl = document.getElementById('runway-milestones');
+        var milestone1El = document.getElementById('runway-milestone-1-text');
+        var milestone2El = document.getElementById('runway-milestone-2-text');
         var burnPlanEl = document.getElementById('burn-spending-plan');
         var burnTotalEl = document.getElementById('burn-monthly-total');
 
@@ -207,6 +230,18 @@
                 if (monthsDaysEl) monthsDaysEl.textContent = 'No monthly burn';
                 if (decimalMonthsEl) decimalMonthsEl.textContent = '0.0 months';
                 if (endDateEl) endDateEl.textContent = 'No estimated runout date';
+            }
+
+            if (milestonesWrapEl) {
+                if (proj.milestones && proj.milestones.length === 2) {
+                    if (milestonesWrapEl.style) milestonesWrapEl.style.display = 'flex';
+                    if (milestone1El) milestone1El.textContent = proj.milestones[0].label;
+                    if (milestone2El) milestone2El.textContent = proj.milestones[1].label;
+                } else {
+                    if (milestonesWrapEl.style) milestonesWrapEl.style.display = 'none';
+                    if (milestone1El) milestone1El.textContent = '';
+                    if (milestone2El) milestone2El.textContent = '';
+                }
             }
         }
 

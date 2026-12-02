@@ -103,6 +103,10 @@ describe('savings-only.js runway calculator', () => {
     assert.equal(depleted.fullMonths, 0);
     assert.equal(depleted.remDays, 0);
     assert.equal(depleted.estimatedRunoutDate, null);
+    assert.equal(depleted.milestones.length, 2);
+    assert.equal(depleted.milestones[0].label, '£1000.00 more for 1 month');
+    assert.equal(depleted.milestones[1].label, '£2000.00 more for 2 months');
+    assert.equal(noBurn.milestones.length, 0);
 
     const negativePot = api.computeRunway(-2500, 100000, '2026-12-02');
     assert.equal(negativePot.status, 'depleted');
@@ -117,7 +121,7 @@ describe('savings-only.js runway calculator', () => {
     assert.equal(api.formatPoundsFromPence(-1250), '-£12.50');
   });
 
-  it('updates DOM totals and runway live when #savings-only-plan-select changes using exact integer pence', () => {
+  it('updates DOM totals, runway, and +1/+2 month milestones live when #savings-only-plan-select changes using exact integer pence', () => {
     const optActive = createFakeElement({ value: 'active_pot', 'data-plan-pence': '50000' });
     const optGruelling = createFakeElement({ value: 'gruelling', 'data-plan-pence': '21667' });
 
@@ -138,9 +142,13 @@ describe('savings-only.js runway calculator', () => {
       'runway-months-days': createFakeElement(),
       'runway-decimal-months': createFakeElement(),
       'runway-end-date': createFakeElement(),
+      'runway-milestones': createFakeElement(),
+      'runway-milestone-1-text': createFakeElement(),
+      'runway-milestone-2-text': createFakeElement(),
       'burn-spending-plan': createFakeElement(),
       'burn-monthly-total': createFakeElement(),
     };
+    els['runway-milestones'].style = {};
 
     const fakeDoc = {
       readyState: 'complete',
@@ -151,12 +159,17 @@ describe('savings-only.js runway calculator', () => {
     const api = loadSavingsOnly(fakeDoc);
     api.initSavingsOnlyPage();
 
-    // Initial state (active_pot: 50000 + 50000 + 28333 = 128333 pence = £1283.33)
+    // Initial state (active_pot: 50000 + 50000 + 28333 = 128333 pence = £1283.33; pot 250000 -> 1 full month)
+    // +1 month (2 months): 2*128333 - 250000 = 6666 (£66.66); +2 months (3 months): 3*128333 - 250000 = 134999 (£1349.99)
     assert.equal(els['burn-spending-plan'].textContent, '£500.00');
     assert.equal(els['burn-monthly-total'].textContent, '£1283.33');
+    assert.equal(els['runway-milestones'].style.display, 'flex');
+    assert.equal(els['runway-milestone-1-text'].textContent, '£66.66 more for 2 months');
+    assert.equal(els['runway-milestone-2-text'].textContent, '£1349.99 more for 3 months');
 
     // Switch to gruelling: 21667 + 50000 + 28333 = 100000 pence = £1000.00 exactly!
     // Pot 250000 / 100000 on 2026-12-02 -> 2 months, 14 days, 2.5 months, Est. until 16 Feb 2027
+    // +1 month (3 months): £500.00; +2 months (4 months): £1500.00
     selectEl.value = 'gruelling';
     selectEl.selectedIndex = 1;
     selectEl.dispatchEvent({ type: 'change' });
@@ -166,6 +179,8 @@ describe('savings-only.js runway calculator', () => {
     assert.equal(els['runway-months-days'].textContent, '2 months, 14 days');
     assert.equal(els['runway-decimal-months'].textContent, '2.5 months');
     assert.equal(els['runway-end-date'].textContent, 'Est. until 16 Feb 2027');
+    assert.equal(els['runway-milestone-1-text'].textContent, '£500.00 more for 3 months');
+    assert.equal(els['runway-milestone-2-text'].textContent, '£1500.00 more for 4 months');
   });
 
   it('mirrors savings-only.js identically between public and modules/monmon-rs/public', () => {

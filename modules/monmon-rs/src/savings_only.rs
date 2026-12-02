@@ -698,6 +698,46 @@ pub fn format_runway_decimal_months(runway: &RunwayProjection) -> String {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunwayMilestone {
+    pub target_months: i64,
+    pub extra_needed: Pence,
+}
+
+/// Computes the extra savings needed to reach `full_months + 1` and `full_months + 2` full months.
+/// Returns `None` when monthly burn is zero (`RunwayStatus::NoBurn`).
+pub fn compute_runway_milestones(runway: &RunwayProjection) -> Option<[RunwayMilestone; 2]> {
+    if runway.status == RunwayStatus::NoBurn || runway.monthly_burn <= Pence::ZERO {
+        return None;
+    }
+
+    let pot_pence = runway.pot.max(Pence::ZERO).as_pence() as i128;
+    let burn_pence = runway.monthly_burn.as_pence() as i128;
+    let base_months = runway.full_months.max(0) as i128;
+
+    let m1 = base_months + 1;
+    let extra_1 = ((m1 * burn_pence) - pot_pence).max(0).min(i64::MAX as i128) as i64;
+    let m2 = base_months + 2;
+    let extra_2 = ((m2 * burn_pence) - pot_pence).max(0).min(i64::MAX as i128) as i64;
+
+    Some([
+        RunwayMilestone {
+            target_months: m1 as i64,
+            extra_needed: Pence::from_pence(extra_1),
+        },
+        RunwayMilestone {
+            target_months: m2 as i64,
+            extra_needed: Pence::from_pence(extra_2),
+        },
+    ])
+}
+
+pub fn format_runway_milestone(m: &RunwayMilestone) -> String {
+    let unit = if m.target_months == 1 { "month" } else { "months" };
+    format!("£{} more for {} {}", m.extra_needed, m.target_months, unit)
+}
+
 pub fn format_runway_end_date(runway: &RunwayProjection) -> String {
     match runway.status {
         RunwayStatus::Ok => match runway.estimated_runout_date {
@@ -739,6 +779,22 @@ impl SavingsOnlyTemplate {
 
     pub fn runway_end_date_label(&self) -> String {
         format_runway_end_date(&self.runway)
+    }
+
+    pub fn has_runway_milestones(&self) -> bool {
+        compute_runway_milestones(&self.runway).is_some()
+    }
+
+    pub fn runway_milestone_1_label(&self) -> String {
+        compute_runway_milestones(&self.runway)
+            .map(|[m1, _]| format_runway_milestone(&m1))
+            .unwrap_or_default()
+    }
+
+    pub fn runway_milestone_2_label(&self) -> String {
+        compute_runway_milestones(&self.runway)
+            .map(|[_, m2]| format_runway_milestone(&m2))
+            .unwrap_or_default()
     }
 
     pub fn payday_ordinal(&self) -> String {
@@ -1014,6 +1070,19 @@ pub async fn get_savings_only_api(
             "decimalMonths": snap.runway.decimal_months,
             "estimatedRunoutDate": snap.runway.estimated_runout_date.map(|d| d.format("%Y-%m-%d").to_string()),
             "status": runway_status_str(snap.runway.status),
+            "milestones": compute_runway_milestones(&snap.runway)
+                .map(|ms| {
+                    ms.into_iter()
+                        .map(|m| {
+                            serde_json::json!({
+                                "targetMonths": m.target_months,
+                                "extraNeededPence": m.extra_needed.as_pence(),
+                                "label": format_runway_milestone(&m),
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
         }
     }))
     .into_response())
@@ -1404,5 +1473,65 @@ mod tests {
         assert_eq!(status_val["enabled"], false);
         assert_eq!(status_val["potPence"], 0);
         assert_eq!(status_val["monthlyBurnPence"], 0);
+    }
+
+    #[test]
+    fn test_compute_runway_milestones_and_account_balance_links() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+
+        // 2.5 months (£2,500 pot, £1,000 burn) -> £500 more for 3 months, £1,500 more for 4 months
+        let proj = compute_runway_projection(
+            Pence::from_pounds_f64(2500.0),
+            Pence::from_pounds_f64(1000.0),
+            today,
+        );
+        let ms = compute_runway_milestones(&proj).expect("milestones should exist");
+        assert_eq!(ms[0].target_months, 3);
+        assert_eq!(ms[0].extra_needed, Pence::from_pounds_f64(500.0));
+        assert_eq!(format_runway_milestone(&ms[0]), "£500.00 more for 3 months");
+        assert_eq!(ms[1].target_months, 4);
+        assert_eq!(ms[1].extra_needed, Pence::from_pounds_f64(1500.0));
+        assert_eq!(format_runway_milestone(&ms[1]), "£1500.00 more for 4 months");
+
+        // Depleted pot (£0 pot, £1,000 burn) -> £1,000 more for 1 month (singular), £2,000 more for 2 months
+        let depleted = compute_runway_projection(Pence::ZERO, Pence::from_pounds_f64(1000.0), today);
+        let dms = compute_runway_milestones(&depleted).expect("depleted should still show milestones");
+        assert_eq!(format_runway_milestone(&dms[0]), "£1000.00 more for 1 month");
+        assert_eq!(format_runway_milestone(&dms[1]), "£2000.00 more for 2 months");
+
+        // Zero burn -> None
+        let no_burn = compute_runway_projection(Pence::from_pounds_f64(5000.0), Pence::ZERO, today);
+        assert!(compute_runway_milestones(&no_burn).is_none());
+
+        // Template renders milestones and /myBalances?accountId=<id> links for both desktop & mobile
+        let tmpl = SavingsOnlyTemplate {
+            is_living_off_savings: false,
+            nominal_payday: 25,
+            anchored_payday_display: "24 Dec 2026".to_string(),
+            today_iso: "2026-12-02".to_string(),
+            pot: Pence::from_pounds_f64(2500.0),
+            recurring_outgoings: Pence::from_pounds_f64(500.0),
+            yearly_bills_reserve: Pence::from_pounds_f64(283.33),
+            spending_plan_total: Pence::from_pounds_f64(216.67),
+            monthly_burn: Pence::from_pounds_f64(1000.0),
+            runway: proj,
+            plan_options: vec![],
+            selected_plan_key: "gruelling".to_string(),
+            included_accounts: vec![SavingsOnlyAccountDto {
+                id: 77,
+                name: "Rainy Day Saver".to_string(),
+                nickname: None,
+                latest_balance: Pence::from_pounds_f64(2500.0),
+                latest_balance_timestamp: Some(1_700_000_000),
+                time_ago: "1d ago".to_string(),
+                excluded_reason: None,
+            }],
+            excluded_accounts: vec![],
+        };
+        let html = tmpl.render().expect("template should render");
+        assert!(html.contains("£500.00 more for 3 months"));
+        assert!(html.contains("£1500.00 more for 4 months"));
+        let bal_link_count = html.matches("href=\"/myBalances?accountId=77\"").count();
+        assert_eq!(bal_link_count, 2, "expected both desktop and mobile balance links to select accountId=77");
     }
 }

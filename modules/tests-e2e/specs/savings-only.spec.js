@@ -171,8 +171,8 @@ test.describe('Savings Only & Living Off Savings Mode E2E (Desktop + Mobile)', (
     expect(updatedBurnText).not.toBe(initialBurnText);
     expect(updatedBurnText).toMatch(/^£\d+\.\d{2}$/);
 
-    // Verify exact expected runway from client-side pure calculator matches DOM
-    const expectedRunwayLabel = await page.evaluate(() => {
+    // Verify exact expected runway and +1/+2 month milestones match DOM
+    const expectedRunway = await page.evaluate(() => {
       const sel = document.getElementById('savings-only-plan-select');
       const pot = parseInt(sel.getAttribute('data-pot-pence'), 10);
       const out = parseInt(sel.getAttribute('data-outgoings-pence'), 10);
@@ -180,18 +180,45 @@ test.describe('Savings Only & Living Off Savings Mode E2E (Desktop + Mobile)', (
       const today = sel.getAttribute('data-today');
       const opt = sel.options[sel.selectedIndex];
       const planPence = parseInt(opt.getAttribute('data-plan-pence'), 10);
-      const proj = window.MonMonSavingsOnly.computeRunway(pot, planPence + out + res, today);
-      return (
-        proj.fullMonths + ' ' + (proj.fullMonths === 1 ? 'month' : 'months') + ', ' +
-        proj.remDays + ' ' + (proj.remDays === 1 ? 'day' : 'days')
-      );
+      const burn = planPence + out + res;
+      const proj = window.MonMonSavingsOnly.computeRunway(pot, burn, today);
+      const fullMonths = Math.floor(pot / burn);
+      const m1 = fullMonths + 1;
+      const m2 = fullMonths + 2;
+      const fmt = (p) => '£' + (p / 100).toFixed(2);
+      return {
+        label:
+          proj.fullMonths + ' ' + (proj.fullMonths === 1 ? 'month' : 'months') + ', ' +
+          proj.remDays + ' ' + (proj.remDays === 1 ? 'day' : 'days'),
+        milestone1: fmt(m1 * burn - pot) + ' more for ' + m1 + (m1 === 1 ? ' month' : ' months'),
+        milestone2: fmt(m2 * burn - pot) + ' more for ' + m2 + (m2 === 1 ? ' month' : ' months'),
+      };
     });
 
     if (isMobile) {
       await page.locator('#savings-only-deck-nav .deck-nav-pill[data-target="savings-only-card-runway"]').click();
     }
-    await expect(runwayMonthsDays).toHaveText(expectedRunwayLabel);
+    await expect(runwayMonthsDays).toHaveText(expectedRunway.label);
     expect((await runwayMonthsDays.innerText()).trim()).not.toBe(initialRunwayText);
+    await expect(page.locator('#runway-milestones')).toBeVisible();
+    await expect(page.locator('#runway-milestone-1-text')).toHaveText(expectedRunway.milestone1);
+    await expect(page.locator('#runway-milestone-2-text')).toHaveText(expectedRunway.milestone2);
+
+    // Clicking the individual account Balances button selects that exact account on /myBalances
+    const balanceBtn = isMobile
+      ? page.locator('.mobile-cards-view .item-card', { hasText: 'Emergency Savings Pot' }).locator('a[href^="/myBalances?accountId="]')
+      : page.locator('.desktop-view tr', { hasText: 'Emergency Savings Pot' }).locator('a[href^="/myBalances?accountId="]');
+    await expect(balanceBtn).toBeVisible();
+    const balanceHref = await balanceBtn.getAttribute('href');
+    const expectedAccountId = new URL(balanceHref, 'http://localhost').searchParams.get('accountId');
+    expect(expectedAccountId).toMatch(/^\d+$/);
+
+    await Promise.all([
+      page.waitForURL(`**/myBalances?accountId=${expectedAccountId}`),
+      balanceBtn.click(),
+    ]);
+    await page.waitForLoadState('load');
+    await expect(page.locator('#account')).toHaveValue(expectedAccountId);
 
     // 3. Navigate to /settings, enable Living off savings mode (payday 10, plan Gruelling)
     await page.goto('/settings', { waitUntil: 'load' });
