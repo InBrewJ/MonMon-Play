@@ -16,6 +16,7 @@ mod nommon;
 mod passkey;
 mod plans;
 mod pot;
+mod savings_only;
 mod savings_plan;
 mod search;
 mod spog;

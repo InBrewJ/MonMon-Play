@@ -664,7 +664,10 @@ CREATE TABLE public.user_access (
     user_id character varying(255),
     username character varying(255),
     created_at timestamp without time zone DEFAULT now(),
-    updated_at timestamp without time zone DEFAULT now()
+    updated_at timestamp without time zone DEFAULT now(),
+    living_off_savings boolean NOT NULL DEFAULT false,
+    living_off_savings_payday integer NOT NULL DEFAULT 1,
+    living_off_savings_plan_key character varying(64) NOT NULL DEFAULT 'active_pot'::character varying
 );
 
 
