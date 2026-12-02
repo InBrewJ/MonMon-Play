@@ -305,6 +305,9 @@
         } else if (lowerHref.indexOf('pot') !== -1) {
             targetText = "Loading Monthly Pot...";
             subtext = "Fetching pot configuration";
+        } else if (lowerHref.indexOf('savingsonly') !== -1) {
+            targetText = "Loading Savings Only...";
+            subtext = "Calculating savings runway";
         } else if (lowerHref.indexOf('savings') !== -1) {
             targetText = "Loading Savings Plan...";
             subtext = "Calculating living allowances";
@@ -560,6 +563,199 @@
 }
 </style>
 
+<!-- Persistent Living off Savings Runway Banner (Active when Living off Savings Mode is enabled) -->
+<div id="monmon-living-off-savings-banner" class="monmon-living-off-savings-banner" role="status" aria-live="polite" style="display: none;">
+    <div class="los-banner-content">
+        <div class="los-banner-left">
+            <span class="los-banner-badge">
+                <i class="fas fa-piggy-bank" aria-hidden="true"></i> LIVING OFF SAVINGS
+            </span>
+            <strong id="los-banner-runway" class="los-banner-runway"></strong>
+            <span id="los-banner-summary" class="los-banner-summary"></span>
+        </div>
+        <div class="los-banner-actions">
+            <a href="/savingsOnly" class="los-banner-link los-banner-link-primary" id="los-banner-runway-link">
+                <i class="fas fa-hourglass-half" aria-hidden="true"></i> Runway
+            </a>
+            <a href="/settings#living-off-savings" class="los-banner-link los-banner-link-secondary" id="los-banner-settings-link">
+                <i class="fas fa-cog" aria-hidden="true"></i> Settings
+            </a>
+        </div>
+    </div>
+</div>
+
+<style>
+.monmon-living-off-savings-banner {
+    position: sticky;
+    top: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    z-index: 99997;
+    background: linear-gradient(90deg, #064e3b 0%, #065f46 50%, #047857 100%);
+    color: #ecfdf5;
+    padding: 8px 16px;
+    box-shadow: 0 4px 14px rgba(4, 120, 87, 0.3);
+    border-bottom: 2px solid #34d399;
+    font-family: inherit;
+    box-sizing: border-box;
+}
+:root[data-theme="light"] .monmon-living-off-savings-banner {
+    background: linear-gradient(90deg, #ecfdf5 0%, #d1fae5 100%);
+    color: #064e3b;
+    box-shadow: 0 3px 10px rgba(16, 185, 129, 0.14);
+    border-bottom: 2px solid #10b981;
+}
+body.in-time-travel #monmon-living-off-savings-banner {
+    display: none !important;
+}
+body.living-off-savings-mode .app-header {
+    border-top: 2px solid rgba(16, 185, 129, 0.5);
+}
+body.living-off-savings-mode #main-nav {
+    border-bottom: 1px solid rgba(16, 185, 129, 0.45);
+    box-shadow: 0 2px 10px rgba(16, 185, 129, 0.12);
+}
+.los-banner-content {
+    max-width: 1200px;
+    margin: 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+.los-banner-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+.los-banner-badge {
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid rgba(52, 211, 153, 0.55);
+    color: #a7f3d0;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-weight: 800;
+    font-size: 0.72rem;
+    letter-spacing: 0.05em;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+}
+:root[data-theme="light"] .los-banner-badge {
+    background: #065f46;
+    border-color: #047857;
+    color: #ecfdf5;
+}
+.los-banner-runway {
+    font-size: 0.92rem;
+    font-weight: 800;
+    color: #ffffff;
+}
+:root[data-theme="light"] .los-banner-runway {
+    color: #064e3b;
+}
+.los-banner-summary {
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: #d1fae5;
+    opacity: 0.95;
+}
+:root[data-theme="light"] .los-banner-summary {
+    color: #047857;
+}
+.los-banner-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.los-banner-link {
+    font-weight: 700;
+    font-size: 0.82rem;
+    padding: 5px 12px;
+    border-radius: 6px;
+    text-decoration: none !important;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: transform 0.1s ease, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.los-banner-link-primary {
+    background: #ffffff;
+    color: #065f46 !important;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+}
+.los-banner-link-primary:hover {
+    background: #d1fae5;
+    color: #064e3b !important;
+    transform: translateY(-1px);
+}
+:root[data-theme="light"] .los-banner-link-primary {
+    background: #059669;
+    color: #ffffff !important;
+    box-shadow: 0 1px 3px rgba(5, 150, 105, 0.28);
+}
+:root[data-theme="light"] .los-banner-link-primary:hover {
+    background: #047857;
+    color: #ffffff !important;
+}
+.los-banner-link-secondary {
+    background: rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    color: #ecfdf5 !important;
+}
+.los-banner-link-secondary:hover {
+    background: rgba(255, 255, 255, 0.24);
+    color: #ffffff !important;
+    transform: translateY(-1px);
+}
+:root[data-theme="light"] .los-banner-link-secondary {
+    background: #ffffff;
+    border: 1px solid #a7f3d0;
+    color: #065f46 !important;
+}
+:root[data-theme="light"] .los-banner-link-secondary:hover {
+    background: #f0fdf4;
+    border-color: #34d399;
+    color: #064e3b !important;
+}
+@media (max-width: 600px) {
+    .monmon-living-off-savings-banner {
+        padding: 7px 12px;
+    }
+    .los-banner-content {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 7px;
+    }
+    .los-banner-left {
+        gap: 6px 8px;
+        width: 100%;
+    }
+    .los-banner-runway {
+        font-size: 0.86rem;
+    }
+    .los-banner-summary {
+        font-size: 0.78rem;
+    }
+    .los-banner-actions {
+        width: 100%;
+    }
+    .los-banner-link {
+        flex: 1 1 auto;
+        justify-content: center;
+        padding: 5px 10px;
+        font-size: 0.78rem;
+    }
+}
+</style>
+
 <!-- Header with Brand, Disco Ball, Search and Theme Toggle -->
 <header class="app-header">
     <div class="header-brand-group">
@@ -656,6 +852,7 @@
             ['/spendingplan', 'Spending Plan', 'fas fa-archive'],
             ['/savingsplan', 'Savings Plan', 'fas fa-piggy-bank'],
             ['/editsavingsplanitem', 'Savings Plan', 'fas fa-piggy-bank'],
+            ['/savingsonly', 'Savings Only', 'fas fa-hourglass-half'],
             ['/spendingpace', 'Spending Pace', 'fas fa-tachometer-alt'],
             ['/historicspent', 'Historic Spent', 'fas fa-history'],
             ['/networth', 'Net Worth', 'fas fa-landmark'],
@@ -731,6 +928,7 @@
                 <ul class="drawer-sub-list" id="sub-group-plans">
                     <li class="drawer-crumb"><a href="/savingsPlan"><i class="fas fa-piggy-bank"></i> Savings Plan</a></li>
                     <li class="drawer-crumb"><a href="/myMonthlyPot"><i class="fas fa-archive"></i> Spending Plan</a></li>
+                    <li class="drawer-crumb"><a href="/savingsOnly"><i class="fas fa-hourglass-half"></i> Savings Only</a></li>
                 </ul>
             </li>
 

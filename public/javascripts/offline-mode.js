@@ -23,6 +23,7 @@
         '/myIncomings',
         '/myBalances',
         '/savingsPlan',
+        '/savingsOnly',
         '/myMonthlyPot',
         '/netWorth',
         '/transfers',
@@ -970,6 +971,9 @@
         }
 
         safeStorageRemove(getLocalStorage(), STORAGE_LAST_WARM_AT);
+        if (typeof window !== 'undefined' && window.MonMonLivingOffSavingsBanner && typeof window.MonMonLivingOffSavingsBanner.clearCache === 'function') {
+            window.MonMonLivingOffSavingsBanner.clearCache();
+        }
         if (typeof window !== 'undefined' && typeof window.showMonmonLoader === 'function') {
             window.showMonmonLoader('Signing out...', 'Clearing offline cache');
         }
