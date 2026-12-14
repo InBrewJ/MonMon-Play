@@ -1,7 +1,7 @@
 services:
   rauthy:
     container_name: rauthy
-    image: ghcr.io/sebadob/rauthy:0.37.2
+    image: ghcr.io/sebadob/rauthy:0.38.3
     command: ["serve", "-c", "/app/rauthy.cfg"]
     env_file:
       - .env
